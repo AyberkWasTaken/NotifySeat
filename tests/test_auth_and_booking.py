@@ -372,6 +372,96 @@ class TestAuthAndBooking(unittest.TestCase):
             self.assertEqual(trains[0].departure_time, "06:35")
             self.assertEqual(trains[0].arrival_time, "07:59")
 
+    @patch("notifyseat.providers.tcdd.TCDDProvider.get_trains_by_station_and_date")
+    @patch("notifyseat.providers.tcdd.TCDDProvider.get_seat_availability_for_train")
+    def test_way_station_departure_time_and_seats(self, mock_get_seats, mock_get_trains):
+        """Verify that intermediate (way_station) stations use tsArrivalTime (boarding time at station) rather than previous leg tsDepartureTime."""
+        mock_get_trains.side_effect = [
+            # Origin (Eskişehir, id=93) - way_station for 81032
+            [
+                {
+                    "trainId": 192536,
+                    "trainNumber": "81032",
+                    "trainName": "81032 İSTANBUL - ANKARA",
+                    "stationInfo": "way_station",
+                    "tsDepartureTime": "2026-09-14T04:48:00",  # Previous station (Bozüyük) departure: 07:48 local
+                    "tsArrivalTime": "2026-09-14T07:05:00",    # Boarding/arrival time at Eskişehir: 10:05 local
+                    "lineStartStationId": 1325,
+                    "lineEndStationId": 98
+                }
+            ],
+            # Destination (Ankara Gar, id=98)
+            [
+                {
+                    "trainNumber": "81032",
+                    "tsArrivalTime": "2026-09-14T08:31:00"     # Arrival at Ankara: 11:31 local
+                }
+            ]
+        ]
+        mock_get_seats.return_value = (
+            2,
+            {"Ekonomi": 2, "Business": 0},
+            [{"class": "Ekonomi", "car": "2+2 EKONOMİ", "count": 2}],
+            515.0,
+            "TRY"
+        )
+
+        from notifyseat.providers.tcdd import TCDDProvider
+        provider = TCDDProvider()
+
+        with patch.object(provider, "_check_via_ytp_api", return_value=None):
+            trains = provider.get_scheduled_trains("Eskişehir", "Ankara Gar", "14.09.2026")
+            self.assertEqual(len(trains), 1)
+            t = trains[0]
+            self.assertEqual(t.service_id, "81032")
+            # Must be 10:05 (from tsArrivalTime at Eskişehir), NOT 07:48!
+            self.assertEqual(t.departure_time, "10:05")
+            self.assertEqual(t.arrival_time, "11:31")
+            self.assertEqual(t.total_available_seats, 2)
+            self.assertEqual(t.class_breakdown.get("Ekonomi"), 2)
+            self.assertEqual(t.price, 515.0)
+
+    @patch("requests.post")
+    def test_get_seat_availability_for_train_parsing(self, mock_post):
+        """Test parsing of /tms/seat-maps/load-by-train-id endpoint response."""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "seatMaps": [
+                {
+                    "seatMapTemplate": {
+                        "car": {"id": 191, "name": "2+1 BUSINESS"}
+                    },
+                    "availableSeatCount": 0,
+                    "minPrice": {"priceAmount": 775.0, "priceCurrency": "TRY"}
+                },
+                {
+                    "seatMapTemplate": {
+                        "car": {"id": 192, "name": "2+2 EKONOMİ"}
+                    },
+                    "availableSeatCount": 3,
+                    "minPrice": {"priceAmount": 515.0, "priceCurrency": "TRY"}
+                }
+            ]
+        }
+        mock_post.return_value = mock_resp
+
+        from notifyseat.providers.tcdd import TCDDProvider
+        provider = TCDDProvider()
+        tot, cls_bd, car_bd, min_p, curr = provider.get_seat_availability_for_train(
+            train_id=192536,
+            from_station_id=93,
+            to_station_id=98
+        )
+
+        self.assertEqual(tot, 3)
+        self.assertEqual(cls_bd.get("Ekonomi"), 3)
+        self.assertEqual(cls_bd.get("Business"), 0)
+        self.assertEqual(min_p, 515.0)
+        self.assertEqual(curr, "TRY")
+        self.assertEqual(len(car_bd), 1)
+        self.assertEqual(car_bd[0]["count"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

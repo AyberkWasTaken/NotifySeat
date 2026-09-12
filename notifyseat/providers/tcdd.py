@@ -8,6 +8,7 @@ from pathlib import Path
 from notifyseat.providers.base import BaseProvider
 from notifyseat.core.models import TrackingTask, CheckResult, TransportType, ServiceInfo
 from notifyseat.core.logger import logger
+from notifyseat.core.config import ConfigManager
 
 
 # Official TCDD YTP Major High-Speed Train (YHT) & Main Corridor Stations
@@ -212,19 +213,36 @@ class TCDDProvider(BaseProvider):
         if result is not None and result.services:
             return result
 
-        # Fallback to direct timetable query if live seat availability is blocked or returning empty
+        # Timetable + live seat availability query
         scheduled = self.get_scheduled_trains(origin_name, dest_name, task.date)
         if scheduled:
             if task.time_filter:
                 scheduled = [s for s in scheduled if self._match_time_filter(s.departure_time, task.time_filter)]
             if scheduled:
+                # Filter by seat_class if specified
+                if task.seat_class and task.seat_class != "ANY":
+                    for s in scheduled:
+                        s.total_available_seats = sum(
+                            cnt for c_name, cnt in s.class_breakdown.items()
+                            if task.seat_class.lower() in c_name.lower()
+                        )
+
+                total_seats = sum(s.total_available_seats for s in scheduled)
+                open_services = [s for s in scheduled if s.total_available_seats >= (task.min_seats or 1)]
+                found = len(open_services) > 0
+                if found:
+                    descriptions = [f"{s.total_available_seats} empty seats on {s.departure_time} route" for s in open_services]
+                    msg = f"Found {', '.join(descriptions)}."
+                else:
+                    msg = f"All checked routes are sold out."
+
                 return CheckResult(
                     task_id=task.id,
                     success=True,
-                    found=False,
-                    seats_count=0,
+                    found=found,
+                    seats_count=total_seats,
                     services=scheduled,
-                    message=f"TCDD {len(scheduled)} planlanmış sefer radara alındı ({task.display_date}). Koltuk durumu izleniyor."
+                    message=msg
                 )
 
         # Failure when API returns no response or route not found
@@ -322,7 +340,7 @@ class TCDDProvider(BaseProvider):
 
             for endpoint in endpoints:
                 try:
-                    r = requests.post(endpoint, json=payload, headers=headers, timeout=12)
+                    r = requests.post(endpoint, json=payload, headers=headers, timeout=4)
                     if r.status_code == 200:
                         data = r.json()
                         if isinstance(data, (list, dict)) and data:
@@ -629,6 +647,96 @@ class TCDDProvider(BaseProvider):
             logger.debug(f"Failed to load trains for station {station_id}: {e}")
         return []
 
+    def get_seat_availability_for_train(
+        self,
+        train_id: int,
+        from_station_id: int,
+        to_station_id: int
+    ) -> Tuple[int, Dict[str, int], List[Dict[str, Any]], Optional[float], str]:
+        """
+        Queries official TCDD /tms/seat-maps/load-by-train-id endpoint to fetch real-time
+        available seat counts, cabin class breakdown, wagon/car details, and min price.
+        Returns: (total_seats, class_breakdown, car_breakdown, min_price, currency)
+        """
+        import requests
+        headers = {
+            "Host": "web-api-prod-ytp.tcddtasimacilik.gov.tr",
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json",
+            "unit-id": "3895",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Authorization": self.JWT_TOKENS[0],
+            "Origin": "https://ebilet.tcddtasimacilik.gov.tr",
+            "Referer": "https://ebilet.tcddtasimacilik.gov.tr/"
+        }
+        cfg = ConfigManager().get()
+        if cfg.tcdd_user.logged_in and cfg.tcdd_user.access_token:
+            headers["User-Authorization"] = cfg.tcdd_user.access_token
+
+        payload = {
+            "trainId": train_id,
+            "fromStationId": from_station_id,
+            "toStationId": to_station_id
+        }
+
+        total_seats = 0
+        class_bd: Dict[str, int] = {}
+        car_bd: List[Dict[str, Any]] = []
+        min_price: Optional[float] = None
+        curr = "TRY"
+
+        try:
+            r = requests.post(
+                "https://web-api-prod-ytp.tcddtasimacilik.gov.tr/tms/seat-maps/load-by-train-id",
+                json=payload,
+                headers=headers,
+                timeout=6
+            )
+            if r.status_code == 200:
+                data = r.json()
+                for sm in data.get("seatMaps", []):
+                    c_info = sm.get("seatMapTemplate", {}).get("car", {})
+                    car_name = c_info.get("name", "")
+                    count = int(sm.get("availableSeatCount", 0) or 0)
+                    total_seats += count
+
+                    c_up = car_name.upper()
+                    if "BUSINESS" in c_up or "BUSİNESS" in c_up:
+                        cls_name = "Business"
+                    elif "EKONOM" in c_up or "PULMAN" in c_up:
+                        cls_name = "Ekonomi"
+                    elif "YATAKLI" in c_up:
+                        cls_name = "Yataklı"
+                    elif "KUŞET" in c_up or "KUSET" in c_up:
+                        cls_name = "Kuşetli"
+                    else:
+                        cls_name = car_name or "Standart"
+
+                    class_bd[cls_name] = class_bd.get(cls_name, 0) + count
+
+                    p_obj = sm.get("minPrice", {})
+                    p_amt = p_obj.get("priceAmount")
+                    if p_obj.get("priceCurrency"):
+                        curr = p_obj.get("priceCurrency")
+                    if p_amt is not None:
+                        try:
+                            f_amt = float(p_amt)
+                            if min_price is None or f_amt < min_price:
+                                min_price = f_amt
+                        except Exception:
+                            pass
+
+                    if count > 0:
+                        car_bd.append({
+                            "class": cls_name,
+                            "car": car_name,
+                            "count": count
+                        })
+        except Exception as e:
+            logger.debug(f"Failed to load seat map for train {train_id}: {e}")
+
+        return total_seats, class_bd, car_bd, min_price, curr
+
     def get_scheduled_trains(self, origin: str, destination: str, date: str) -> List[ServiceInfo]:
         """Fetches all scheduled train services for a given route and date using TCDD official timetable."""
         origin_station = self.get_station_by_name(origin)
@@ -636,25 +744,26 @@ class TCDDProvider(BaseProvider):
         if not origin_station or not dest_station:
             return []
 
-        # 1. Try checking via live availability API first
-        temp_task = TrackingTask(
-            origin=origin,
-            destination=destination,
-            date=date,
-            time_filter=None,
-            min_seats=1
-        )
-        avail_res = self._check_via_ytp_api(
-            temp_task,
-            origin_station["name"],
-            dest_station["name"],
-            int(origin_station["id"]),
-            int(dest_station["id"])
-        )
-        if avail_res and avail_res.services:
-            return sorted(avail_res.services, key=lambda s: s.departure_time or "")
+        # 1. Try checking via live availability API if working token is cached
+        if self._working_token:
+            temp_task = TrackingTask(
+                origin=origin,
+                destination=destination,
+                date=date,
+                time_filter=None,
+                min_seats=1
+            )
+            avail_res = self._check_via_ytp_api(
+                temp_task,
+                origin_station["name"],
+                dest_station["name"],
+                int(origin_station["id"]),
+                int(dest_station["id"])
+            )
+            if avail_res and avail_res.services:
+                return sorted(avail_res.services, key=lambda s: s.departure_time or "")
 
-        # 2. Fallback to direct timetable query (load-trains-by-station-and-date)
+        # 2. Direct timetable query (load-trains-by-station-and-date)
         orig_id = int(origin_station["id"])
         dest_id = int(dest_station["id"])
         trains_orig = self.get_trains_by_station_and_date(orig_id, date)
@@ -663,7 +772,7 @@ class TCDDProvider(BaseProvider):
         dest_map = {t["trainNumber"]: t for t in trains_dest if "trainNumber" in t}
         dest_name_clean = normalize_tr(dest_station["name"])
 
-        services: List[ServiceInfo] = []
+        candidate_items = []
         seen_train_nums = set()
 
         for t in trains_orig:
@@ -675,7 +784,13 @@ class TCDDProvider(BaseProvider):
             if t.get("lineEndStationId") == orig_id or t.get("lineStartStationId") == dest_id:
                 continue
 
-            dep_raw = t.get("tsDepartureTime") or t.get("lineStartDepartureTime")
+            # Correct departure timestamp: for starting stations use tsDepartureTime, for intermediate stations use tsArrivalTime
+            orig_is_start = (t.get("stationInfo") == "departure_station" or t.get("lineStartStationId") == orig_id)
+            if orig_is_start:
+                dep_raw = t.get("tsDepartureTime") or t.get("lineStartDepartureTime")
+            else:
+                dep_raw = t.get("tsArrivalTime") or t.get("tsDepartureTime")
+
             dep_d, dep_time = tcdd_utc_to_local(dep_raw)
 
             arr_time = ""
@@ -707,20 +822,45 @@ class TCDDProvider(BaseProvider):
 
             if matched:
                 seen_train_nums.add(t_num)
-                train_name = t.get("trainName") or f"YHT {t_num}"
+                candidate_items.append((t, t_num, dep_time, arr_time))
+
+        def _fetch_candidate_seats(item):
+            t_obj, t_num_val, dep_t_val, arr_t_val = item
+            train_id = t_obj.get("trainId")
+            if train_id:
+                tot, cls_bd, car_bd, min_p, curr = self.get_seat_availability_for_train(
+                    int(train_id), orig_id, dest_id
+                )
+            else:
+                tot, cls_bd, car_bd, min_p, curr = 0, {}, [], None, "TRY"
+            return (item, tot, cls_bd, car_bd, min_p, curr)
+
+        services: List[ServiceInfo] = []
+        if candidate_items:
+            from concurrent.futures import ThreadPoolExecutor
+            workers = min(len(candidate_items), 8)
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                results = list(executor.map(_fetch_candidate_seats, candidate_items))
+
+            for item, tot, cls_bd, car_bd, min_p, curr in results:
+                t_obj, t_num_val, dep_t_val, arr_t_val = item
+                train_name = t_obj.get("trainName") or f"YHT {t_num_val}"
                 services.append(ServiceInfo(
-                    service_id=t_num,
+                    service_id=t_num_val,
                     service_name=train_name,
-                    departure_time=dep_time,
-                    arrival_time=arr_time,
+                    departure_time=dep_t_val,
+                    arrival_time=arr_t_val,
                     origin=origin_station["name"],
                     destination=dest_station["name"],
                     date=date,
-                    total_available_seats=0,
-                    class_breakdown={"Ekonomi": 0, "Business": 0},
+                    total_available_seats=tot,
+                    class_breakdown=cls_bd,
+                    car_breakdown=car_bd,
+                    price=min_p,
+                    currency=curr,
                     booking_url=self.BOOKING_URL,
                     operator="TCDD Taşımacılık",
-                    notes="Planlanmış Sefer (Radarda İzleniyor)"
+                    notes=f"Available seats on {dep_t_val} route" if tot > 0 else "Sold Out"
                 ))
 
         return sorted(services, key=lambda s: s.departure_time or "")

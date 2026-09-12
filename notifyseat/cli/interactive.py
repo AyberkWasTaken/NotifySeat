@@ -522,14 +522,22 @@ def interactive_create_task() -> Optional[TrackingTask]:
                 short_classes = []
                 for cls_k, cnt in train.class_breakdown.items():
                     if cnt > 0:
-                        abbr = "Bus" if "business" in cls_k.lower() else "Eko"
+                        c_lower = cls_k.lower()
+                        if "business" in c_lower:
+                            abbr = "Bus"
+                        elif "ekonom" in c_lower or "pulman" in c_lower:
+                            abbr = "Eko"
+                        elif "yatak" in c_lower:
+                            abbr = "Yatak"
+                        elif "kuşet" in c_lower or "kuset" in c_lower:
+                            abbr = "Kuşet"
+                        else:
+                            abbr = cls_k[:4]
                         short_classes.append(f"{cnt} {abbr}")
                 bd_summary = f"({', '.join(short_classes)})" if short_classes else ""
-                seat_str = f"\033[1;32m🟢 {train.total_available_seats} Koltuk Açık {bd_summary}\033[0m"
-            elif train.total_available_seats == 0 and "Planlanmış Sefer" in (train.notes or ""):
-                seat_str = "\033[1;36m🕒 Sefer Planı (Radara Alınacak)\033[0m"
+                seat_str = f"\033[1;32m🟢 {train.total_available_seats} Seats {bd_summary}\033[0m"
             else:
-                seat_str = "\033[1;31m🔴 Dolu (Koltuk Takip Edilecek)\033[0m"
+                seat_str = "\033[1;31m🔴 Sold Out\033[0m"
 
             price_str = f" - {train.price:.0f} {train.currency}" if train.price else ""
             option_labels.append(f"\033[1m{route_times:<14}\033[0m | {train_label:<10} | {seat_str}{price_str}")
