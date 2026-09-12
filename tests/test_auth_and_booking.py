@@ -298,8 +298,79 @@ class TestAuthAndBooking(unittest.TestCase):
             trains = provider.get_scheduled_trains("İstanbul(Söğütlüçeşme)", "Ankara Gar", "14.09.2026")
             self.assertEqual(len(trains), 1)
             self.assertEqual(trains[0].service_id, "81006")
-            self.assertEqual(trains[0].departure_time, "08:10")
-            self.assertEqual(trains[0].arrival_time, "12:39")
+            self.assertEqual(trains[0].departure_time, "11:10")
+            self.assertEqual(trains[0].arrival_time, "15:39")
+
+    def test_tcdd_utc_to_local(self):
+        from notifyseat.providers.tcdd import tcdd_utc_to_local
+
+        # UTC morning YHT departure 02:30 -> 05:30 local Istanbul time
+        d, t = tcdd_utc_to_local("2026-09-14T02:30:00")
+        self.assertEqual(d, "2026-09-14")
+        self.assertEqual(t, "05:30")
+
+        # UTC night train departure 19:17 -> 22:17 local Istanbul time
+        d, t = tcdd_utc_to_local("2026-09-14T19:17:00")
+        self.assertEqual(d, "2026-09-14")
+        self.assertEqual(t, "22:17")
+
+        # Millisecond timestamp
+        # 1726281000000 = 2024-09-14 02:30:00 UTC -> 05:30 local
+        d, t = tcdd_utc_to_local(1726281000000)
+        self.assertEqual(t, "05:30")
+
+    @patch("notifyseat.providers.tcdd.TCDDProvider.get_trains_by_station_and_date")
+    def test_reverse_direction_trains_filtered(self, mock_get_trains):
+        mock_get_trains.side_effect = [
+            # Origin (Eskişehir, id=93)
+            [
+                {
+                    "trainNumber": "81100",
+                    "trainName": "81100 ESKİŞEHİR - ANKARA",
+                    "tsDepartureTime": "2026-09-14T03:35:00",
+                    "lineStartStationId": 93,
+                    "lineEndStationId": 98
+                },
+                {
+                    # Reverse train: Sivas to Istanbul (visits Ankara BEFORE Eskişehir)
+                    "trainNumber": "81459",
+                    "trainName": "81459 SİVAS - İSTANBUL",
+                    "tsDepartureTime": "2026-09-14T16:31:00",
+                    "lineStartStationId": 566,
+                    "lineEndStationId": 1325
+                },
+                {
+                    # Train originating at destination (Ankara)
+                    "trainNumber": "81001",
+                    "trainName": "81001 ANKARA - İSTANBUL",
+                    "tsDepartureTime": "2026-09-14T06:42:00",
+                    "lineStartStationId": 98,
+                    "lineEndStationId": 1325
+                }
+            ],
+            # Destination (Ankara Gar, id=98)
+            [
+                {
+                    "trainNumber": "81100",
+                    "tsArrivalTime": "2026-09-14T04:59:00"
+                },
+                {
+                    "trainNumber": "81459",
+                    # Arrived at Ankara earlier (12:37 UTC) than it departed Eskişehir (16:31 UTC)
+                    "tsArrivalTime": "2026-09-14T12:37:00"
+                }
+            ]
+        ]
+
+        from notifyseat.providers.tcdd import TCDDProvider
+        provider = TCDDProvider()
+
+        with patch.object(provider, "_check_via_ytp_api", return_value=None):
+            trains = provider.get_scheduled_trains("Eskişehir", "Ankara Gar", "14.09.2026")
+            self.assertEqual(len(trains), 1)
+            self.assertEqual(trains[0].service_id, "81100")
+            self.assertEqual(trains[0].departure_time, "06:35")
+            self.assertEqual(trains[0].arrival_time, "07:59")
 
 
 if __name__ == "__main__":

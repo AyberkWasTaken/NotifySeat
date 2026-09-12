@@ -525,9 +525,11 @@ def interactive_create_task() -> Optional[TrackingTask]:
                         abbr = "Bus" if "business" in cls_k.lower() else "Eko"
                         short_classes.append(f"{cnt} {abbr}")
                 bd_summary = f"({', '.join(short_classes)})" if short_classes else ""
-                seat_str = f"\033[1;32m🟢 {train.total_available_seats} Seats {bd_summary}\033[0m"
+                seat_str = f"\033[1;32m🟢 {train.total_available_seats} Koltuk Açık {bd_summary}\033[0m"
+            elif train.total_available_seats == 0 and "Planlanmış Sefer" in (train.notes or ""):
+                seat_str = "\033[1;36m🕒 Sefer Planı (Radara Alınacak)\033[0m"
             else:
-                seat_str = "\033[1;31m🔴 Sold Out\033[0m"
+                seat_str = "\033[1;31m🔴 Dolu (Koltuk Takip Edilecek)\033[0m"
 
             price_str = f" - {train.price:.0f} {train.currency}" if train.price else ""
             option_labels.append(f"\033[1m{route_times:<14}\033[0m | {train_label:<10} | {seat_str}{price_str}")
@@ -616,6 +618,8 @@ def interactive_create_task() -> Optional[TrackingTask]:
         transport_type=TransportType.TCDD,
         origin=origin,
         destination=destination,
+        origin_id=int(res_orig["id"]) if res_orig and str(res_orig.get("id", "")).isdigit() else None,
+        destination_id=int(res_dest["id"]) if res_dest and str(res_dest.get("id", "")).isdigit() else None,
         date=date_str,
         time_filter=time_filter,
         check_interval_seconds=90,

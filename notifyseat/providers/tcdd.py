@@ -2,8 +2,8 @@
 import urllib.request
 import json
 import re
-from typing import List, Dict, Any, Optional
-from datetime import datetime, timedelta
+from typing import List, Dict, Any, Optional, Tuple
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from notifyseat.providers.base import BaseProvider
 from notifyseat.core.models import TrackingTask, CheckResult, TransportType, ServiceInfo
@@ -74,6 +74,36 @@ def tr_upper(text: str) -> str:
     if not text:
         return ""
     return text.replace("i", "İ").replace("ı", "I").upper()
+
+
+def tcdd_utc_to_local(iso_ts: Any) -> Tuple[str, str]:
+    """
+    Converts a TCDD UTC timestamp (e.g. '2026-09-14T02:30:00' or epoch ms) into Europe/Istanbul local time (UTC+3).
+    Returns (date_str: 'YYYY-MM-DD', time_str: 'HH:MM').
+    """
+    if not iso_ts:
+        return "", ""
+    if isinstance(iso_ts, (int, float)):
+        try:
+            dt = datetime.fromtimestamp(iso_ts / 1000.0, timezone.utc) if iso_ts > 100000000000 else datetime.fromtimestamp(iso_ts, timezone.utc)
+            dt_local = dt + timedelta(hours=3)
+            return dt_local.strftime("%Y-%m-%d"), dt_local.strftime("%H:%M")
+        except Exception:
+            return "", ""
+
+    clean = str(iso_ts).strip().replace("Z", "")
+    try:
+        if "T" in clean:
+            dt = datetime.fromisoformat(clean)
+        elif " " in clean:
+            dt = datetime.strptime(clean[:19], "%Y-%m-%d %H:%M:%S")
+        else:
+            return "", clean[:5]
+        # TCDD backend stores all database timestamps in UTC. Turkey is permanently UTC+3.
+        dt_local = dt + timedelta(hours=3)
+        return dt_local.strftime("%Y-%m-%d"), dt_local.strftime("%H:%M")
+    except Exception:
+        return "", clean[:5]
 
 
 class TCDDProvider(BaseProvider):
@@ -194,7 +224,7 @@ class TCDDProvider(BaseProvider):
                     found=False,
                     seats_count=0,
                     services=scheduled,
-                    message=f"TCDD {len(scheduled)} planlanmış sefer izleniyor ({task.display_date}). Koltuk açılması bekleniyor (Sold Out)."
+                    message=f"TCDD {len(scheduled)} planlanmış sefer radara alındı ({task.display_date}). Koltuk durumu izleniyor."
                 )
 
         # Failure when API returns no response or route not found
@@ -340,14 +370,12 @@ class TCDDProvider(BaseProvider):
                             dep_ts = segments[0].get("departureTime")
                             arr_ts = segments[-1].get("arrivalTime")
                             if dep_ts:
-                                dep_dt = datetime.fromtimestamp(dep_ts / 1000.0) if dep_ts > 100000000000 else datetime.fromtimestamp(dep_ts)
-                                dep_time = dep_dt.strftime("%H:%M")
+                                _, dep_time = tcdd_utc_to_local(dep_ts)
                             if arr_ts:
-                                arr_dt = datetime.fromtimestamp(arr_ts / 1000.0) if arr_ts > 100000000000 else datetime.fromtimestamp(arr_ts)
-                                arr_time = arr_dt.strftime("%H:%M")
+                                _, arr_time = tcdd_utc_to_local(arr_ts)
                         
-                        if not dep_time:
-                            dep_time = train.get("departureTime", "")
+                        if not dep_time and train.get("departureTime"):
+                            _, dep_time = tcdd_utc_to_local(train.get("departureTime", ""))
 
                         # Filter by time if requested
                         if task.time_filter and not self._match_time_filter(dep_time, task.time_filter):
@@ -648,15 +676,7 @@ class TCDDProvider(BaseProvider):
                 continue
 
             dep_raw = t.get("tsDepartureTime") or t.get("lineStartDepartureTime")
-            dep_time = ""
-            if dep_raw:
-                try:
-                    if "T" in dep_raw:
-                        dep_time = dep_raw.split("T")[1][:5]
-                    elif " " in dep_raw:
-                        dep_time = dep_raw.split(" ")[1][:5]
-                except Exception:
-                    dep_time = str(dep_raw)
+            dep_d, dep_time = tcdd_utc_to_local(dep_raw)
 
             arr_time = ""
             matched = False
@@ -665,26 +685,25 @@ class TCDDProvider(BaseProvider):
             if t_num in dest_map:
                 dt = dest_map[t_num]
                 arr_raw = dt.get("tsArrivalTime") or dt.get("lineEndArrivalTime")
-                if dep_raw and arr_raw and dep_raw < arr_raw:
+                if dep_raw and arr_raw:
+                    arr_d, arr_t_val = tcdd_utc_to_local(arr_raw)
+                    # Check direction: if arrival is earlier than departure and train does not terminate at dest, it is a reverse-direction train (e.g. Sivas-Istanbul)
+                    if arr_raw <= dep_raw and t.get("lineEndStationId") != dest_id:
+                        continue
                     matched = True
-                    try:
-                        if "T" in arr_raw:
-                            arr_time = arr_raw.split("T")[1][:5]
-                        elif " " in arr_raw:
-                            arr_time = arr_raw.split(" ")[1][:5]
-                    except Exception:
-                        arr_time = str(arr_raw)
+                    arr_time = arr_t_val
 
             # Or train terminates directly at destination station
             if not matched and t.get("lineEndStationId") == dest_id:
                 matched = True
                 arr_raw = t.get("lineEndArrivalTime") or t.get("tsArrivalTime")
-                if arr_raw and "T" in arr_raw:
-                    arr_time = arr_raw.split("T")[1][:5]
+                _, arr_time = tcdd_utc_to_local(arr_raw)
 
             # Or line name explicitly indicates travel towards destination
             if not matched and dest_name_clean in normalize_tr(t.get("lineName") or ""):
                 matched = True
+                arr_raw = t.get("lineEndArrivalTime") or t.get("tsArrivalTime")
+                _, arr_time = tcdd_utc_to_local(arr_raw)
 
             if matched:
                 seen_train_nums.add(t_num)
@@ -701,7 +720,7 @@ class TCDDProvider(BaseProvider):
                     class_breakdown={"Ekonomi": 0, "Business": 0},
                     booking_url=self.BOOKING_URL,
                     operator="TCDD Taşımacılık",
-                    notes="Planlanmış Sefer (Koltuk kontrol ediliyor)"
+                    notes="Planlanmış Sefer (Radarda İzleniyor)"
                 ))
 
         return sorted(services, key=lambda s: s.departure_time or "")

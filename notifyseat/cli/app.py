@@ -73,7 +73,7 @@ def cmd_list(db: Database):
                 TaskStatus.ERROR: "[bold red]✖ ERROR[/bold red]"
             }.get(t.status, str(t.status))
 
-            seats_display = f"[bold green]🟢 {t.last_found_seats} Seat{'s' if t.last_found_seats > 1 else ''}[/bold green]" if t.last_found_seats > 0 else "[bold red]🔴 Sold Out[/bold red]"
+            seats_display = f"[bold green]🟢 {t.last_found_seats} Seat{'s' if t.last_found_seats > 1 else ''}[/bold green]" if t.last_found_seats > 0 else "[bold yellow]🔍 Radar İzliyor (0 Koltuk)[/bold yellow]"
             window_label = t.time_filter.title() if t.time_filter else "All Day"
             last_checked = t.last_checked_at.split("T")[-1][:8] if t.last_checked_at else "Pending"
 
@@ -177,7 +177,7 @@ def render_track_check_table(task: TrackingTask, result):
                     eko_cell = f"[bold green]{eko_cnt}[/bold green]" if eko_cnt > 0 else "[dim]0[/dim]"
                     price_cell = f"[bold green]{price_str}[/bold green]" if price else "[dim]-[/dim]"
                 else:
-                    status_cell = "[bold red]🔴 Sold Out[/bold red]"
+                    status_cell = "[bold yellow]🔍 Radar İzliyor (0 Koltuk)[/bold yellow]"
                     bus_cell = "[dim red]0[/dim red]"
                     eko_cell = "[dim red]0[/dim red]"
                     price_cell = f"[cyan]{price_str}[/cyan]" if price else "[dim]-[/dim]"
@@ -188,14 +188,14 @@ def render_track_check_table(task: TrackingTask, result):
             if result.found:
                 console.print(f"[bold green]✔ Status: {result.seats_count} total available seat(s) detected across routes.[/bold green]\n")
             else:
-                console.print(f"[yellow]● Status: All routes currently Sold Out. Monitoring for cancellations...[/yellow]\n")
+                console.print(f"[yellow]● Status: Seferler radarda izleniyor. Koltuk açıldığında anında bildirilecek...[/yellow]\n")
         else:
             if result.message:
                 console.print(f"[yellow]● {result.message}[/yellow]\n")
             elif result.found:
                 console.print(f"[bold green]✔ Status: {result.seats_count} seat(s) available.[/bold green]\n")
             else:
-                console.print(f"[yellow]● Status: Sold Out. Monitoring...[/yellow]\n")
+                console.print(f"[yellow]● Status: Seferler radarda izleniyor...[/yellow]\n")
     else:
         print(f"\n[{time_stamp}] --- [{task.origin} -> {task.destination} ({task.display_date})] ---")
         print(f"Seats: {result.seats_count} | Found: {result.found}")
