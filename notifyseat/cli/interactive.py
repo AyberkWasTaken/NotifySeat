@@ -2,6 +2,10 @@
 import os
 import sys
 import calendar
+import time
+import getpass
+import threading
+import itertools
 from datetime import datetime, timedelta, date
 from typing import Optional, List, Any, Dict
 
@@ -13,9 +17,55 @@ except ImportError:
     except ImportError:
         readline = None
 
+try:
+    from rich.console import Console
+    console = Console()
+    HAS_RICH = True
+except ImportError:
+    console = None
+    HAS_RICH = False
+
 from notifyseat.core.models import TrackingTask, TransportType, TaskStatus
+from notifyseat.core.config import ConfigManager
 from notifyseat.providers.registry import registry
 from notifyseat.providers.tcdd import TCDD_STATIONS, normalize_tr
+from notifyseat.providers.tcdd_auth import TCDDAuthManager
+from notifyseat.core.security import mask_card_number, encrypt_local_data
+
+
+def run_with_spinner(message: str, func, *args, **kwargs):
+    """Executes a function in the background while displaying a smooth 'Please wait...' animation."""
+    if HAS_RICH and console:
+        with console.status(f"[bold cyan]{message}[/bold cyan]", spinner="dots"):
+            return func(*args, **kwargs)
+    else:
+        done = False
+        result = [None]
+        exc = [None]
+
+        def worker():
+            try:
+                result[0] = func(*args, **kwargs)
+            except Exception as e:
+                exc[0] = e
+            finally:
+                nonlocal done
+                done = True
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+        chars = itertools.cycle(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"])
+        while not done:
+            sys.stdout.write(f"\r\033[1;36m{next(chars)} {message}\033[0m")
+            sys.stdout.flush()
+            time.sleep(0.08)
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+
+        if exc[0]:
+            raise exc[0]
+        return result[0]
 
 
 class StationTabCompleter:
@@ -516,6 +566,53 @@ def interactive_create_task() -> Optional[TrackingTask]:
             time_filter = prompt_text("Enter specific departure hour (HH:MM)", default="08:30")
         selected_summary = time_filter.title() if time_filter else "All Day"
 
+    # Auto-Buy vs Notification Choice
+    action_choices = [
+        "⚡ Otomatik Satın Al / Kilitle (Koltuk açıldığı an doğrudan adıma bilet al/rezerve et)",
+        "🔔 Yalnızca Bildirim Gönder (Masaüstü sesi, WhatsApp veya E-posta ile haber ver)"
+    ]
+    act_idx = prompt_choice("Koltuk Açıldığında Yapılacak İşlem:", action_choices, default_idx=0)
+    auto_buy = (act_idx == 0)
+    selected_persona = None
+
+    if auto_buy:
+        auth_mgr = TCDDAuthManager(ConfigManager())
+        cfg = auth_mgr.config_mgr.get()
+        if not cfg.tcdd_user.logged_in:
+            print("\n\033[1;33mℹ️ Otomatik bilet alabilmek için TCDD hesabınıza giriş yapılması gerekmektedir.\033[0m")
+            login_ok = interactive_tcdd_login(auth_mgr.config_mgr)
+            if not login_ok:
+                print("\n⚠️ Giriş yapılmadığı için takip standart bildirim modunda kaydedilecektir.")
+                auto_buy = False
+            else:
+                cfg = auth_mgr.config_mgr.get()
+
+        if auto_buy:
+            personas = auth_mgr.get_personas()
+            if not personas:
+                print("\n\033[1;33mℹ️ Kayıtlı yolcu profili (Persona) bulunamadı. Lütfen bir profil tanımlayın:\033[0m")
+                selected_persona = interactive_add_persona_wizard(auth_mgr)
+            else:
+                p_choices = [p["label"] for p in personas] + ["➕ Yeni Yolcu Profili Tanımla..."]
+                p_idx = prompt_choice("Bilet Hangi Yolcu Adına Satın Alınsın? (Persona Seçimi):", p_choices, default_idx=0)
+                if p_idx == len(personas):
+                    selected_persona = interactive_add_persona_wizard(auth_mgr)
+                else:
+                    selected_persona = personas[p_idx]
+
+            persona_display = selected_persona.get("full_name") if selected_persona else "Seçildi"
+            print(f"\n✔ Seçilen Yolcu: \033[1;32m{persona_display}\033[0m")
+
+            # Check card setup
+            cfg = auth_mgr.config_mgr.get()
+            if not cfg.payment.has_card:
+                print("\n\033[1;33m💳 Otomatik satın alma için kayıtlı ödeme kartı bulunamadı.\033[0m")
+                wants_card = prompt_text("Kredi kartı bilgisi tanımlamak ister misiniz? (E/h)", default="e").lower().startswith("e")
+                if wants_card:
+                    interactive_credit_card_setup(auth_mgr.config_mgr)
+
+    mode_label = f"\033[1;32m⚡ OTOMATİK SATIN AL (Yolcu: {selected_persona.get('full_name') if selected_persona else 'Kayıtlı Profil'})\033[0m" if auto_buy else "\033[1;36m🔔 Yalnızca Bildirim\033[0m"
+
     task = TrackingTask(
         transport_type=TransportType.TCDD,
         origin=origin,
@@ -526,13 +623,17 @@ def interactive_create_task() -> Optional[TrackingTask]:
         notification_channels=["desktop"],
         status=TaskStatus.ACTIVE,
         last_found_seats=initial_seats,
-        last_checked_at=datetime.now().isoformat()
+        last_checked_at=datetime.now().isoformat(),
+        auto_stop_on_found=auto_buy,
+        auto_buy=auto_buy,
+        passenger_persona=selected_persona
     )
 
     print("\n\033[1;32m✔ Route tracker configured successfully!\033[0m")
     print(f"  • Route: {task.origin} ➔ {task.destination}")
     print(f"  • Date: {task.display_date}")
     print(f"  • Window / Trains: {selected_summary}")
+    print(f"  • Mod: {mode_label}")
     print(f"  • Radar: Checks every ~1.5 minutes with anti-ban protection\n")
     return task
 
@@ -721,3 +822,177 @@ def interactive_config(config_mgr):
             else:
                 print(f"  \033[1;31m✖ [{ch.upper()}] Notification FAILED.\033[0m")
         print()
+
+
+def interactive_tcdd_login(config_mgr: Optional[ConfigManager] = None) -> bool:
+    """Guides user through TCDD credentials login with background auth spinner."""
+    config_mgr = config_mgr or ConfigManager()
+    auth_mgr = TCDDAuthManager(config_mgr)
+
+    print("\n" + "=" * 55)
+    print("       🔐 \033[1;32mNOTIFYSEAT - TCDD HESAP GİRİŞİ\033[0m")
+    print("=" * 55)
+    print("TCDD biletleme hesabınıza bağlanarak otomatik bilet alımını aktifleştirin.\n")
+
+    username = prompt_text("TCDD Kullanıcı Adı / T.C. Kimlik No / E-posta")
+    if not username:
+        print("✖ Kullanıcı adı girilmedi, işlem iptal edildi.")
+        return False
+
+    try:
+        password = getpass.getpass("\033[1;36m? TCDD Şifresi:\033[0m ")
+    except Exception:
+        password = prompt_text("TCDD Şifresi")
+
+    if not password:
+        print("✖ Şifre girilmedi, işlem iptal edildi.")
+        return False
+
+    print()
+    # Call auth token in background with please wait animation
+    success, msg, data = run_with_spinner(
+        "TCDD sunucularına bağlanılıyor ve oturum açılıyor... Lütfen bekleyin...",
+        auth_mgr.login,
+        username,
+        password
+    )
+
+    if success:
+        print(f"\n\033[1;32m✔ {msg}\033[0m")
+        cfg = config_mgr.get()
+        if cfg.tcdd_user.first_name or cfg.tcdd_user.tckn:
+            print(f"  • Hesap Sahibi: {cfg.tcdd_user.first_name} {cfg.tcdd_user.last_name}")
+            if cfg.tcdd_user.tckn:
+                tckn_str = cfg.tcdd_user.tckn
+                tckn_masked = f"{tckn_str[:3]}...{tckn_str[-2:]}" if len(tckn_str) >= 5 else tckn_str
+                print(f"  • T.C. Kimlik No: {tckn_masked}")
+        print("  • Oturum: Güvenli token kaydedildi ve arka planda otomatik yenilenecek.\n")
+        return True
+    else:
+        print(f"\n\033[1;31m✖ Giriş başarısız: {msg}\033[0m\n")
+        return False
+
+
+def interactive_add_persona_wizard(auth_mgr: TCDDAuthManager) -> Dict[str, Any]:
+    """Wizard to input and save a passenger persona."""
+    print("\n\033[1;36m--- 👤 Yeni Yolcu Profili (Persona) Ekle ---\033[0m")
+    first_name = prompt_text("Yolcunun Adı")
+    last_name = prompt_text("Yolcunun Soyadı")
+    tckn = prompt_text("T.C. Kimlik No (11 Hane)")
+    gender_choices = ["Bay (Erkek)", "Bayan (Kadın)"]
+    g_idx = prompt_choice("Cinsiyet:", gender_choices, default_idx=0)
+    gender = "E" if g_idx == 0 else "K"
+    birth_date = prompt_text("Doğum Tarihi (GG-AA-YYYY, isteğe bağlı)", default="")
+    phone = prompt_text("İletişim Cep Telefonu (isteğe bağlı)", default="")
+
+    persona = auth_mgr.add_persona(
+        first_name=first_name,
+        last_name=last_name,
+        tckn=tckn,
+        gender=gender,
+        birth_date=birth_date,
+        phone=phone
+    )
+    print(f"\n\033[1;32m✔ Yolcu profili kaydedildi: {persona['label']}\033[0m\n")
+    return persona
+
+
+def interactive_manage_personas(config_mgr: Optional[ConfigManager] = None):
+    """Interactive manager to list, add, or delete personas."""
+    config_mgr = config_mgr or ConfigManager()
+    auth_mgr = TCDDAuthManager(config_mgr)
+
+    while True:
+        personas = auth_mgr.get_personas()
+        print("\n" + "=" * 55)
+        print("       👥 \033[1;32mNOTIFYSEAT - KAYITLI YOLCULAR (PERSONAS)\033[0m")
+        print("=" * 55)
+        if not personas:
+            print("Henüz kayıtlı bir yolcu profili bulunmuyor.\n")
+        else:
+            print("Kayıtlı Yolcu Profilleri:")
+            for i, p in enumerate(personas, 1):
+                star = " ★ (Hesap Sahibi)" if p.get("is_self") else ""
+                tckn_str = p.get('tckn', '')
+                tckn_masked = f"{tckn_str[:3]}...{tckn_str[-2:]}" if len(tckn_str) >= 5 else tckn_str
+                print(f"  \033[1;33m[{i}]\033[0m {p.get('full_name')} (TC: {tckn_masked}){star}")
+            print()
+
+        options = [
+            "➕ Yeni Yolcu Profili (Persona) Ekle",
+            "🗑️ Yolcu Profili Sil",
+            "🚪 Çıkış"
+        ]
+        ch = prompt_choice("İşlem seçin:", options, default_idx=0)
+
+        if ch == 0:
+            interactive_add_persona_wizard(auth_mgr)
+        elif ch == 1:
+            if not personas:
+                print("Silinebilecek kayıtlı yolcu yok.")
+                continue
+            del_choices = [p["label"] for p in personas] + ["İptal"]
+            d_idx = prompt_choice("Silinecek yolcuyu seçin:", del_choices, default_idx=len(personas))
+            if d_idx < len(personas):
+                target = personas[d_idx]
+                if auth_mgr.delete_persona(target.get("id")):
+                    print(f"\n✔ {target.get('full_name')} silindi.\n")
+        else:
+            break
+
+
+def interactive_credit_card_setup(config_mgr: Optional[ConfigManager] = None):
+    """Interactive wizard to configure payment card for auto-purchase."""
+    config_mgr = config_mgr or ConfigManager()
+    cfg = config_mgr.get()
+
+    print("\n" + "=" * 55)
+    print("       💳 \033[1;32mNOTIFYSEAT - ÖDEME & KREDİ KARTI TANIMI\033[0m")
+    print("=" * 55)
+    print(
+        "\033[1;33mℹ️ GÜVENLİK & YASAL BİLGİLENDİRME (PCI-DSS):\033[0m\n"
+        "  • Kredi kartı numaranız bu bilgisayarda yalnızca yerel olarak şifrelenir.\n"
+        "  • PCI-DSS standartları ve bankacılık kuralları gereği CVV kodu ASLA diske kaydedilmez.\n"
+        "  • Türkiye'deki tüm banka kartlarında biletleme 2 Aşamalı SMS (3D-Secure) onayına tabidir.\n"
+        "  • Koltuk yakalandığında bankanız telefonunuza onay SMS'i gönderir.\n"
+    )
+
+    if cfg.payment.has_card:
+        print(f"Mevcut Kayıtlı Kart: \033[1;32m{cfg.payment.card_number_masked}\033[0m ({cfg.payment.card_holder})")
+        card_opts = ["Mevcut kartı güncelle", "Kayıtlı kartı sil", "Geri dön"]
+        c_idx = prompt_choice("İşlem seçin:", card_opts, default_idx=0)
+        if c_idx == 1:
+            cfg.payment.has_card = False
+            cfg.payment.card_holder = ""
+            cfg.payment.card_number_masked = ""
+            cfg.payment.card_number_enc = ""
+            cfg.payment.expire_month = ""
+            cfg.payment.expire_year = ""
+            config_mgr.save(cfg)
+            print("\n✔ Kayıtlı kart bilgisi silindi.\n")
+            return
+        elif c_idx == 2:
+            return
+
+    holder = prompt_text("Kart Üzerindeki İsim ve Soyisim")
+    raw_num = prompt_text("16 Haneli Kart Numarası")
+    clean_num = "".join(c for c in raw_num if c.isdigit())
+    if len(clean_num) != 16:
+        print("\n\033[1;31m✖ Geçersiz kart numarası (16 hane olmalıdır).\033[0m\n")
+        return
+
+    exp_m = prompt_text("Son Kullanma Ayı (AA - örn: 09)", default="12")
+    exp_y = prompt_text("Son Kullanma Yılı (YY veya YYYY - örn: 28)", default="28")
+
+    masked = mask_card_number(clean_num)
+    enc = encrypt_local_data(clean_num)
+
+    cfg.payment.has_card = True
+    cfg.payment.card_holder = holder.strip().upper()
+    cfg.payment.card_number_masked = masked
+    cfg.payment.card_number_enc = enc
+    cfg.payment.expire_month = exp_m.strip().zfill(2)
+    cfg.payment.expire_year = exp_y.strip()
+    config_mgr.save(cfg)
+
+    print(f"\n\033[1;32m✔ Kredi kartı bilgileri yerel şifrelenerek kaydedildi! ({masked})\033[0m\n")

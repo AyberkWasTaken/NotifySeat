@@ -117,6 +117,8 @@ class TrackingTask:
     last_service_info: Optional[Dict[str, Any]] = None
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
     auto_stop_on_found: bool = False
+    auto_buy: bool = False
+    passenger_persona: Optional[Dict[str, Any]] = None
 
     @property
     def display_date(self) -> str:
@@ -155,6 +157,13 @@ class TrackingTask:
                 clean_data["last_service_info"] = json.loads(clean_data["last_service_info"])
             except Exception:
                 clean_data["last_service_info"] = None
+        if "auto_buy" in clean_data:
+            clean_data["auto_buy"] = bool(clean_data["auto_buy"])
+        if isinstance(clean_data.get("passenger_persona"), str) and clean_data["passenger_persona"]:
+            try:
+                clean_data["passenger_persona"] = json.loads(clean_data["passenger_persona"])
+            except Exception:
+                clean_data["passenger_persona"] = None
         return cls(**clean_data)
 
 

@@ -10,7 +10,13 @@ from notifyseat.core.config import ConfigManager
 from notifyseat.core.logger import logger
 from notifyseat.notifiers.manager import NotificationManager
 from notifyseat.engine.scheduler import EngineScheduler
-from notifyseat.cli.interactive import interactive_create_task, interactive_config
+from notifyseat.cli.interactive import (
+    interactive_create_task,
+    interactive_config,
+    interactive_tcdd_login,
+    interactive_manage_personas,
+    interactive_credit_card_setup
+)
 
 try:
     from rich.console import Console
@@ -54,6 +60,7 @@ def cmd_list(db: Database):
         table.add_column("Route", justify="left", style="bold white")
         table.add_column("Date", justify="center", style="bold yellow")
         table.add_column("Window", justify="center", style="green")
+        table.add_column("Action / Mode", justify="center")
         table.add_column("Radar Status", justify="center")
         table.add_column("Seats Available", justify="center")
         table.add_column("Last Check", justify="center", style="dim")
@@ -70,11 +77,18 @@ def cmd_list(db: Database):
             window_label = t.time_filter.title() if t.time_filter else "All Day"
             last_checked = t.last_checked_at.split("T")[-1][:8] if t.last_checked_at else "Pending"
 
+            if getattr(t, "auto_buy", False):
+                persona_n = (t.passenger_persona or {}).get("full_name") or "Kayıtlı Profil"
+                mode_badge = f"[bold green]⚡ AUTO-BUY ({persona_n})[/bold green]"
+            else:
+                mode_badge = "[dim]🔔 NOTIFY[/dim]"
+
             table.add_row(
                 str(t.id),
                 f"{t.origin} ➔ {t.destination}",
                 t.display_date,
                 window_label,
+                mode_badge,
                 status_badge,
                 seats_display,
                 last_checked
@@ -84,7 +98,8 @@ def cmd_list(db: Database):
     else:
         print("\n--- Monitored Routes ---")
         for t in tasks:
-            print(f"[{t.id}] {t.origin} -> {t.destination} ({t.display_date}) | Status: {t.status} | Seats: {t.last_found_seats}")
+            mode_str = f" [AUTO-BUY: {(t.passenger_persona or {}).get('full_name', 'Persona')}]" if getattr(t, "auto_buy", False) else ""
+            print(f"[{t.id}] {t.origin} -> {t.destination} ({t.display_date}){mode_str} | Status: {t.status} | Seats: {t.last_found_seats}")
         print()
 
 
@@ -96,6 +111,11 @@ def cmd_track(db: Database, args: argparse.Namespace):
             print(f"✔ Task [{task.id}] saved to database! Run 'notifyseat run' or launch 'notifyseat gui' to monitor.")
     else:
         channels = args.channels.split(",") if args.channels else ["desktop"]
+        auto_buy = getattr(args, "auto_buy", False)
+        persona = None
+        if auto_buy and getattr(args, "persona", None):
+            persona = {"full_name": args.persona, "first_name": args.persona, "tckn": ""}
+
         task = TrackingTask(
             transport_type=TransportType.from_str(args.transport),
             origin=args.origin,
@@ -104,10 +124,14 @@ def cmd_track(db: Database, args: argparse.Namespace):
             time_filter=args.time,
             check_interval_seconds=args.interval or 90,
             notification_channels=channels,
-            status=TaskStatus.ACTIVE
+            status=TaskStatus.ACTIVE,
+            auto_buy=auto_buy,
+            auto_stop_on_found=auto_buy,
+            passenger_persona=persona
         )
         db.create_task(task)
-        print(f"✔ Created tracking task [{task.id}]: {task.name}")
+        mode_str = f" [Auto-Buy for {persona['full_name']}]" if auto_buy else ""
+        print(f"✔ Created tracking task [{task.id}]: {task.name}{mode_str}")
 
 
 def render_track_check_table(task: TrackingTask, result):
@@ -396,6 +420,17 @@ def main():
     track_p.add_argument("--date", help="Travel date (YYYY-MM-DD)")
     track_p.add_argument("--time", help="Time filter (e.g. morning, afternoon, evening, all)")
     track_p.add_argument("--channels", default="desktop", help="Comma-separated channels: desktop,email,whatsapp")
+    track_p.add_argument("--auto-buy", action="store_true", help="Automatically buy/lock seat when available")
+    track_p.add_argument("--persona", help="Passenger persona name for auto-buy")
+
+    # login
+    subparsers.add_parser("login", help="Log in to your TCDD account (with live please-wait animation)")
+
+    # personas
+    subparsers.add_parser("personas", help="Manage passenger profiles (personas)")
+
+    # payment
+    subparsers.add_parser("payment", help="Configure payment card details for auto-purchase")
 
     # check
     chk_p = subparsers.add_parser("check", help="Trigger an immediate live check for a task (or all active tasks)")
@@ -446,7 +481,9 @@ def main():
         print("  notifyseat run           ➔ Start the background monitoring engine")
         print("  notifyseat check [id]    ➔ Trigger immediate live check (or check all)")
         print("  notifyseat logs          ➔ View route check & scan history")
-        print("  notifyseat list          ➔ View all configured routes")
+        print("  notifyseat login         ➔ Connect your TCDD account (with live please-wait animation)")
+        print("  notifyseat personas      ➔ Manage passenger profiles for auto-buy")
+        print("  notifyseat payment       ➔ Configure credit card for auto-purchase")
         print("  notifyseat config        ➔ Setup WhatsApp & Email alerts (auto-opens browser)")
         print("  notifyseat test-notify   ➔ Test WhatsApp, Email, Desktop alerts")
         print("  notifyseat gui           ➔ Launch the local Web GUI dashboard")
@@ -466,6 +503,12 @@ def main():
             cmd_logs(db, limit=getattr(args, "limit", 30))
         elif args.command in ("run", "start"):
             cmd_run(db, config_mgr, args)
+        elif args.command == "login":
+            interactive_tcdd_login(config_mgr)
+        elif args.command == "personas":
+            interactive_manage_personas(config_mgr)
+        elif args.command == "payment":
+            interactive_credit_card_setup(config_mgr)
         elif args.command in ("config", "notify-setup"):
             cmd_config(config_mgr)
         elif args.command == "test-notify":

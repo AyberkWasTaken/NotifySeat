@@ -125,6 +125,31 @@ class TaskWorker:
                 f"🔗 Bilet Al: https://ebilet.tcddtasimacilik.gov.tr"
             )
 
+            # Auto-buy & 2-way SMS (3D Secure) processing
+            if getattr(task, "auto_buy", False) and first_s:
+                try:
+                    from notifyseat.providers.tcdd_booking import TCDDBookingManager
+                    booking_mgr = TCDDBookingManager()
+                    booking_res = booking_mgr.attempt_auto_buy(task, first_s)
+
+                    if booking_res.requires_2fa:
+                        title = f"🚨 [3D-SECURE ONAY] Koltuk Adınıza Kilitlendi: {task.origin} ➔ {task.destination}"
+                        body = booking_res.message
+                        if booking_res.verification_url:
+                            try:
+                                from notifyseat.cli.interactive import open_url_quietly
+                                open_url_quietly(booking_res.verification_url)
+                            except Exception:
+                                pass
+                    elif booking_res.success:
+                        title = f"🎉 [BİLET BAŞARIYLA ALINDI] {task.origin} ➔ {task.destination}"
+                        body = booking_res.message
+                    else:
+                        title = f"NotifySeat: Koltuk Açıldı ({task.origin} ➔ {task.destination})"
+                        body = f"{booking_res.message}\n\n" + body
+                except Exception as e:
+                    logger.error(f"Error in auto_buy execution: {e}")
+
             notification_data = {
                 "seats_count": new_seats,
                 "service_name": first_s.service_name if first_s else "Direct Service",

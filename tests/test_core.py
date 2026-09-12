@@ -41,14 +41,14 @@ class TestCore(unittest.TestCase):
         cfg = self.cfg_mgr.get()
         cfg.whatsapp.enabled = True
         cfg.whatsapp.phone_number = "+905551112233"
-        cfg.user_name = "Ayberk"
+        cfg.user_name = "Sample"
         self.cfg_mgr.save(cfg)
 
         new_mgr = ConfigManager(self.config_path)
         loaded = new_mgr.get()
         self.assertTrue(loaded.whatsapp.enabled)
         self.assertEqual(loaded.whatsapp.phone_number, "+905551112233")
-        self.assertEqual(loaded.user_name, "Ayberk")
+        self.assertEqual(loaded.user_name, "Sample")
 
     def test_stats_and_logs(self):
         task = TrackingTask(
