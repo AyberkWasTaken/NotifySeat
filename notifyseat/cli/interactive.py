@@ -120,7 +120,7 @@ def prompt_choice(prompt: str, choices: List[str], default_idx: int = 0) -> int:
     
     while True:
         try:
-            val = input(f"\nSelect option [1-{len(choices)}] (default {default_idx+1}): ").strip()
+            val = input("\nSeçiminiz: ").strip()
             if not val:
                 return default_idx
             idx = int(val) - 1
@@ -130,15 +130,14 @@ def prompt_choice(prompt: str, choices: List[str], default_idx: int = 0) -> int:
             return default_idx
         except KeyboardInterrupt:
             raise KeyboardInterrupt
-        print("Invalid selection, please try again.")
+        print("Geçersiz seçim, lütfen tekrar deneyin.")
 
 
 def prompt_text(prompt: str, default: str = "") -> str:
-    default_str = f" [{default}]" if default else ""
     C_CYAN = "\001\033[1;36m\002"
     C_RESET = "\001\033[0m\002"
     try:
-        val = input(f"{C_CYAN}? {prompt}:{C_RESET}{default_str} ").strip()
+        val = input(f"{C_CYAN}? {prompt}:{C_RESET} ").strip()
         return val if val else default
     except EOFError:
         return default
@@ -553,7 +552,7 @@ def interactive_create_task() -> Optional[TrackingTask]:
             "Morning (05:00 - 12:00)",
             "Afternoon (12:00 - 18:00)",
             "Evening (18:00 - 24:00)",
-            "Specific Time (e.g. 08:30)"
+            "Specific Time"
         ]
         tm_idx = prompt_choice("Preferred Departure Time Window:", time_choices, default_idx=0)
         if tm_idx == 1:
@@ -563,7 +562,7 @@ def interactive_create_task() -> Optional[TrackingTask]:
         elif tm_idx == 3:
             time_filter = "evening"
         elif tm_idx == 4:
-            time_filter = prompt_text("Enter specific departure hour (HH:MM)", default="08:30")
+            time_filter = prompt_text("Enter departure hour (HH:MM)")
         selected_summary = time_filter.title() if time_filter else "All Day"
 
     # Auto-Buy vs Notification Choice
@@ -832,12 +831,18 @@ def interactive_tcdd_login(config_mgr: Optional[ConfigManager] = None) -> bool:
     print("\n" + "=" * 55)
     print("       🔐 \033[1;32mNOTIFYSEAT - TCDD HESAP GİRİŞİ\033[0m")
     print("=" * 55)
-    print("TCDD biletleme hesabınıza bağlanarak otomatik bilet alımını aktifleştirin.\n")
+    print("TCDD biletleme hesabınıza bağlanarak otomatik bilet alımını aktifleştirin.")
+    print("\033[1;33mNot: TCDD giriş sistemi T.C. Kimlik No değil, kayıtlı e-posta adresinizi kullanmaktadır.\033[0m\n")
 
-    username = prompt_text("TCDD Kullanıcı Adı / T.C. Kimlik No / E-posta")
-    if not username:
-        print("✖ Kullanıcı adı girilmedi, işlem iptal edildi.")
-        return False
+    while True:
+        username = prompt_text("TCDD Kayıtlı E-posta Adresi")
+        if not username:
+            print("✖ E-posta adresi girilmedi, işlem iptal edildi.")
+            return False
+        if "@" not in username:
+            print("\n\033[1;31m✖ TCDD sistemi yalnızca e-posta adresiyle girişi destekler. Lütfen e-posta adresinizi giriniz.\033[0m\n")
+            continue
+        break
 
     try:
         password = getpass.getpass("\033[1;36m? TCDD Şifresi:\033[0m ")
@@ -851,7 +856,7 @@ def interactive_tcdd_login(config_mgr: Optional[ConfigManager] = None) -> bool:
     print()
     # Call auth token in background with please wait animation
     success, msg, data = run_with_spinner(
-        "TCDD sunucularına bağlanılıyor ve oturum açılıyor... Lütfen bekleyin...",
+        "TCDD sunucularına bağlanılıyor ve yolcu profilleri eşitleniyor... Lütfen bekleyin...",
         auth_mgr.login,
         username,
         password
@@ -866,6 +871,7 @@ def interactive_tcdd_login(config_mgr: Optional[ConfigManager] = None) -> bool:
                 tckn_str = cfg.tcdd_user.tckn
                 tckn_masked = f"{tckn_str[:3]}...{tckn_str[-2:]}" if len(tckn_str) >= 5 else tckn_str
                 print(f"  • T.C. Kimlik No: {tckn_masked}")
+        print(f"  • Kayıtlı Yolcular: {len(cfg.tcdd_user.saved_personas)} yolcu profili TCDD sunucusundan yüklendi.")
         print("  • Oturum: Güvenli token kaydedildi ve arka planda otomatik yenilenecek.\n")
         return True
     else:
@@ -878,12 +884,13 @@ def interactive_add_persona_wizard(auth_mgr: TCDDAuthManager) -> Dict[str, Any]:
     print("\n\033[1;36m--- 👤 Yeni Yolcu Profili (Persona) Ekle ---\033[0m")
     first_name = prompt_text("Yolcunun Adı")
     last_name = prompt_text("Yolcunun Soyadı")
-    tckn = prompt_text("T.C. Kimlik No (11 Hane)")
-    gender_choices = ["Bay (Erkek)", "Bayan (Kadın)"]
+    tckn = prompt_text("T.C. Kimlik No")
+    gender_choices = ["Erkek", "Kadın"]
     g_idx = prompt_choice("Cinsiyet:", gender_choices, default_idx=0)
     gender = "E" if g_idx == 0 else "K"
-    birth_date = prompt_text("Doğum Tarihi (GG-AA-YYYY, isteğe bağlı)", default="")
-    phone = prompt_text("İletişim Cep Telefonu (isteğe bağlı)", default="")
+    birth_date = prompt_text("Doğum Tarihi (GG/AA/YYYY)")
+    phone = prompt_text("İletişim Telefonu (05xx)")
+    email = prompt_text("E-posta Adresi")
 
     persona = auth_mgr.add_persona(
         first_name=first_name,
@@ -891,14 +898,17 @@ def interactive_add_persona_wizard(auth_mgr: TCDDAuthManager) -> Dict[str, Any]:
         tckn=tckn,
         gender=gender,
         birth_date=birth_date,
-        phone=phone
+        phone=phone,
+        email=email
     )
-    print(f"\n\033[1;32m✔ Yolcu profili kaydedildi: {persona['label']}\033[0m\n")
+    cfg = auth_mgr.config_mgr.get()
+    sync_note = " ve TCDD sunucusuna eşitlendi" if cfg.tcdd_user.logged_in else ""
+    print(f"\n\033[1;32m✔ Yolcu profili kaydedildi{sync_note}: {persona['label']}\033[0m\n")
     return persona
 
 
 def interactive_manage_personas(config_mgr: Optional[ConfigManager] = None):
-    """Interactive manager to list, add, or delete personas."""
+    """Interactive manager to list, add, sync, or delete personas."""
     config_mgr = config_mgr or ConfigManager()
     auth_mgr = TCDDAuthManager(config_mgr)
 
@@ -920,6 +930,7 @@ def interactive_manage_personas(config_mgr: Optional[ConfigManager] = None):
 
         options = [
             "➕ Yeni Yolcu Profili (Persona) Ekle",
+            "🔄 TCDD Hesabındaki Yolcuları Yenile (Sunucudan Eşitle)",
             "🗑️ Yolcu Profili Sil",
             "🚪 Çıkış"
         ]
@@ -928,6 +939,12 @@ def interactive_manage_personas(config_mgr: Optional[ConfigManager] = None):
         if ch == 0:
             interactive_add_persona_wizard(auth_mgr)
         elif ch == 1:
+            ok, cnt, msg = auth_mgr.sync_personas_from_tcdd()
+            if ok:
+                print(f"\n\033[1;32m✔ {msg}\033[0m\n")
+            else:
+                print(f"\n\033[1;31m✖ Eşitleme başarısız: {msg}\033[0m\n")
+        elif ch == 2:
             if not personas:
                 print("Silinebilecek kayıtlı yolcu yok.")
                 continue
@@ -981,8 +998,8 @@ def interactive_credit_card_setup(config_mgr: Optional[ConfigManager] = None):
         print("\n\033[1;31m✖ Geçersiz kart numarası (16 hane olmalıdır).\033[0m\n")
         return
 
-    exp_m = prompt_text("Son Kullanma Ayı (AA - örn: 09)", default="12")
-    exp_y = prompt_text("Son Kullanma Yılı (YY veya YYYY - örn: 28)", default="28")
+    exp_m = prompt_text("Son Kullanma Ayı (AA)")
+    exp_y = prompt_text("Son Kullanma Yılı (YY)")
 
     masked = mask_card_number(clean_num)
     enc = encrypt_local_data(clean_num)

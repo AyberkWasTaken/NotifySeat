@@ -177,6 +177,130 @@ class TestAuthAndBooking(unittest.TestCase):
             # Verify auto-buy was called
             mock_attempt_buy.assert_called_once()
 
+    def test_sync_personas_from_tcdd(self):
+        auth_mgr = TCDDAuthManager(self.cfg_mgr)
+        cfg = self.cfg_mgr.get()
+        cfg.tcdd_user.logged_in = True
+        cfg.tcdd_user.access_token = "dummy_token"
+        self.cfg_mgr.save(cfg)
+
+        mock_profile = {
+            "id": 1000001,
+            "user": {
+                "firstName": "TEST",
+                "lastName": "OWNER",
+                "citizenshipNo": "12345678901",
+                "mobileNumber": "05555551111",
+                "email": "owner@example.com",
+                "gender": "M",
+                "birthdate": 631152000000
+            },
+            "registeredPassengers": [
+                {
+                    "id": 2000002,
+                    "name": "SAMPLE",
+                    "lastname": "PASSENGER",
+                    "gender": "M",
+                    "birthdate": 788918400000,
+                    "identityNumber": "98765432101",
+                    "phoneAreaCode": "555",
+                    "phoneNumber": "5551112",
+                    "email": "passenger@example.com"
+                }
+            ]
+        }
+
+        with patch.object(auth_mgr, "load_customer", return_value=mock_profile):
+            ok, count, msg = auth_mgr.sync_personas_from_tcdd()
+            self.assertTrue(ok)
+            self.assertEqual(count, 2)
+            personas = auth_mgr.get_personas()
+            self.assertEqual(len(personas), 2)
+            
+            # Account owner
+            owner = personas[0]
+            self.assertTrue(owner["is_self"])
+            self.assertEqual(owner["full_name"], "TEST OWNER")
+            self.assertEqual(owner["tckn"], "12345678901")
+
+            # Passenger
+            passenger = personas[1]
+            self.assertFalse(passenger["is_self"])
+            self.assertEqual(passenger["full_name"], "SAMPLE PASSENGER")
+            self.assertEqual(passenger["tckn"], "98765432101")
+            self.assertEqual(passenger["phone"], "05555551112")
+
+    @patch("requests.put")
+    def test_sync_persona_to_tcdd(self, mock_put):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_put.return_value = mock_resp
+
+        auth_mgr = TCDDAuthManager(self.cfg_mgr)
+        cfg = self.cfg_mgr.get()
+        cfg.tcdd_user.logged_in = True
+        cfg.tcdd_user.access_token = "dummy_token"
+        self.cfg_mgr.save(cfg)
+
+        mock_profile = {
+            "id": 1000001,
+            "registeredPassengers": []
+        }
+
+        persona = {
+            "id": "new",
+            "first_name": "Ali",
+            "last_name": "Yılmaz",
+            "tckn": "98765432101",
+            "gender": "E",
+            "birth_date": "15/05/1995",
+            "phone": "05551234567",
+            "email": "ali@test.com"
+        }
+
+        with patch.object(auth_mgr, "load_customer", return_value=mock_profile), \
+             patch.object(auth_mgr, "sync_personas_from_tcdd"):
+            ok, msg = auth_mgr.sync_persona_to_tcdd(persona)
+            self.assertTrue(ok)
+            mock_put.assert_called_once()
+            call_kwargs = mock_put.call_args[1]
+            sent_payload = call_kwargs["json"]
+            self.assertEqual(len(sent_payload["registeredPassengers"]), 1)
+            self.assertEqual(sent_payload["registeredPassengers"][0]["name"], "ALI")
+            self.assertEqual(sent_payload["registeredPassengers"][0]["birthdate"], "1995-05-15")
+
+    @patch("requests.post")
+    def test_get_scheduled_trains_fallback(self, mock_post):
+        mock_post.return_value.status_code = 200
+        mock_post.return_value.json.side_effect = [
+            # Trains from Istanbul
+            [
+                {
+                    "trainNumber": "81006",
+                    "trainName": "81006 İSTANBUL - ANKARA",
+                    "tsDepartureTime": "2026-09-14T08:10:00",
+                    "lineEndStationId": 98
+                }
+            ],
+            # Trains to Ankara
+            [
+                {
+                    "trainNumber": "81006",
+                    "tsArrivalTime": "2026-09-14T12:39:00"
+                }
+            ]
+        ]
+
+        from notifyseat.providers.tcdd import TCDDProvider
+        provider = TCDDProvider()
+
+        with patch.object(provider, "_check_via_ytp_api", return_value=None):
+            trains = provider.get_scheduled_trains("İstanbul(Söğütlüçeşme)", "Ankara Gar", "14.09.2026")
+            self.assertEqual(len(trains), 1)
+            self.assertEqual(trains[0].service_id, "81006")
+            self.assertEqual(trains[0].departure_time, "08:10")
+            self.assertEqual(trains[0].arrival_time, "12:39")
+
 
 if __name__ == "__main__":
     unittest.main()

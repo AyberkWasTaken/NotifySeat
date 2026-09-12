@@ -179,8 +179,23 @@ class TCDDProvider(BaseProvider):
 
         # Call live TCDD YTP API
         result = self._check_via_ytp_api(task, origin_name, dest_name, origin_id, dest_id, custom_token=custom_token)
-        if result is not None:
+        if result is not None and result.services:
             return result
+
+        # Fallback to direct timetable query if live seat availability is blocked or returning empty
+        scheduled = self.get_scheduled_trains(origin_name, dest_name, task.date)
+        if scheduled:
+            if task.time_filter:
+                scheduled = [s for s in scheduled if self._match_time_filter(s.departure_time, task.time_filter)]
+            if scheduled:
+                return CheckResult(
+                    task_id=task.id,
+                    success=True,
+                    found=False,
+                    seats_count=0,
+                    services=scheduled,
+                    message=f"TCDD {len(scheduled)} planlanmış sefer izleniyor ({task.display_date}). Koltuk açılması bekleniyor (Sold Out)."
+                )
 
         # Failure when API returns no response or route not found
         return CheckResult(
@@ -548,8 +563,52 @@ class TCDDProvider(BaseProvider):
             message=msg
         )
 
+    def get_trains_by_station_and_date(self, station_id: int, date_str: str) -> List[Dict[str, Any]]:
+        """Queries TCDD load-trains-by-station-and-date endpoint for all scheduled trains passing through station."""
+        import requests
+        from notifyseat.core.config import ConfigManager
+
+        iso_date = str(date_str).strip()
+        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%Y"):
+            try:
+                iso_date = datetime.strptime(str(date_str).strip(), fmt).strftime("%Y-%m-%d")
+                break
+            except Exception:
+                pass
+
+        url = "https://web-api-prod-ytp.tcddtasimacilik.gov.tr/tms/train/load-trains-by-station-and-date"
+        headers = {
+            "Host": "web-api-prod-ytp.tcddtasimacilik.gov.tr",
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json",
+            "unit-id": "3895",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Authorization": self.JWT_TOKENS[0],
+            "Origin": "https://ebilet.tcddtasimacilik.gov.tr",
+            "Referer": "https://ebilet.tcddtasimacilik.gov.tr/"
+        }
+        cfg = ConfigManager().get()
+        if cfg.tcdd_user.logged_in and cfg.tcdd_user.access_token:
+            headers["User-Authorization"] = cfg.tcdd_user.access_token
+
+        try:
+            r = requests.post(url, json={"stationId": station_id, "date": iso_date}, headers=headers, timeout=12)
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, list):
+                    return data
+        except Exception as e:
+            logger.debug(f"Failed to load trains for station {station_id}: {e}")
+        return []
+
     def get_scheduled_trains(self, origin: str, destination: str, date: str) -> List[ServiceInfo]:
-        """Fetches all scheduled train services for a given route and date."""
+        """Fetches all scheduled train services for a given route and date using TCDD official timetable."""
+        origin_station = self.get_station_by_name(origin)
+        dest_station = self.get_station_by_name(destination)
+        if not origin_station or not dest_station:
+            return []
+
+        # 1. Try checking via live availability API first
         temp_task = TrackingTask(
             origin=origin,
             destination=destination,
@@ -557,10 +616,95 @@ class TCDDProvider(BaseProvider):
             time_filter=None,
             min_seats=1
         )
-        res = self.check_route(temp_task)
-        if res and res.services:
-            return sorted(res.services, key=lambda s: s.departure_time or "")
-        return []
+        avail_res = self._check_via_ytp_api(
+            temp_task,
+            origin_station["name"],
+            dest_station["name"],
+            int(origin_station["id"]),
+            int(dest_station["id"])
+        )
+        if avail_res and avail_res.services:
+            return sorted(avail_res.services, key=lambda s: s.departure_time or "")
+
+        # 2. Fallback to direct timetable query (load-trains-by-station-and-date)
+        orig_id = int(origin_station["id"])
+        dest_id = int(dest_station["id"])
+        trains_orig = self.get_trains_by_station_and_date(orig_id, date)
+        trains_dest = self.get_trains_by_station_and_date(dest_id, date)
+
+        dest_map = {t["trainNumber"]: t for t in trains_dest if "trainNumber" in t}
+        dest_name_clean = normalize_tr(dest_station["name"])
+
+        services: List[ServiceInfo] = []
+        seen_train_nums = set()
+
+        for t in trains_orig:
+            t_num = str(t.get("trainNumber") or t.get("trainId") or "").strip()
+            if not t_num or t_num in seen_train_nums:
+                continue
+
+            # Skip trains terminating at origin or originating at destination
+            if t.get("lineEndStationId") == orig_id or t.get("lineStartStationId") == dest_id:
+                continue
+
+            dep_raw = t.get("tsDepartureTime") or t.get("lineStartDepartureTime")
+            dep_time = ""
+            if dep_raw:
+                try:
+                    if "T" in dep_raw:
+                        dep_time = dep_raw.split("T")[1][:5]
+                    elif " " in dep_raw:
+                        dep_time = dep_raw.split(" ")[1][:5]
+                except Exception:
+                    dep_time = str(dep_raw)
+
+            arr_time = ""
+            matched = False
+
+            # Check if train appears at destination with valid sequence
+            if t_num in dest_map:
+                dt = dest_map[t_num]
+                arr_raw = dt.get("tsArrivalTime") or dt.get("lineEndArrivalTime")
+                if dep_raw and arr_raw and dep_raw < arr_raw:
+                    matched = True
+                    try:
+                        if "T" in arr_raw:
+                            arr_time = arr_raw.split("T")[1][:5]
+                        elif " " in arr_raw:
+                            arr_time = arr_raw.split(" ")[1][:5]
+                    except Exception:
+                        arr_time = str(arr_raw)
+
+            # Or train terminates directly at destination station
+            if not matched and t.get("lineEndStationId") == dest_id:
+                matched = True
+                arr_raw = t.get("lineEndArrivalTime") or t.get("tsArrivalTime")
+                if arr_raw and "T" in arr_raw:
+                    arr_time = arr_raw.split("T")[1][:5]
+
+            # Or line name explicitly indicates travel towards destination
+            if not matched and dest_name_clean in normalize_tr(t.get("lineName") or ""):
+                matched = True
+
+            if matched:
+                seen_train_nums.add(t_num)
+                train_name = t.get("trainName") or f"YHT {t_num}"
+                services.append(ServiceInfo(
+                    service_id=t_num,
+                    service_name=train_name,
+                    departure_time=dep_time,
+                    arrival_time=arr_time,
+                    origin=origin_station["name"],
+                    destination=dest_station["name"],
+                    date=date,
+                    total_available_seats=0,
+                    class_breakdown={"Ekonomi": 0, "Business": 0},
+                    booking_url=self.BOOKING_URL,
+                    operator="TCDD Taşımacılık",
+                    notes="Planlanmış Sefer (Koltuk kontrol ediliyor)"
+                ))
+
+        return sorted(services, key=lambda s: s.departure_time or "")
 
     def _match_time_filter(self, dep_time: str, filter_str: str) -> bool:
         if not dep_time or not filter_str:
