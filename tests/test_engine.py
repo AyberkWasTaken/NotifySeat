@@ -1,6 +1,7 @@
 import unittest
 import tempfile
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from notifyseat.core.models import TrackingTask, TransportType, TaskStatus
 from notifyseat.core.config import AppConfig
@@ -29,7 +30,7 @@ class TestEngine(unittest.TestCase):
             name="Demo Tracker",
             origin="Istanbul",
             destination="Ankara",
-            date="2026-09-01",
+            date=(datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d"),
             transport_type=TransportType.SIMULATION,
             check_interval_seconds=5
         )
@@ -66,7 +67,7 @@ class TestEngine(unittest.TestCase):
             name="Rate Limit Test",
             origin="Istanbul",
             destination="Eskisehir",
-            date="2026-09-01",
+            date=(datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d"),
             transport_type=TransportType.SIMULATION,
             check_interval_seconds=1
         )

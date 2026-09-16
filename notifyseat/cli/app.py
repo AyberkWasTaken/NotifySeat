@@ -47,7 +47,14 @@ def print_banner():
 
 
 def cmd_list(db: Database):
-    tasks = db.list_tasks()
+    cleaned = db.clean_expired_tasks()
+    if cleaned:
+        if HAS_RICH and console:
+            console.print(f"\n[dim]ℹ Tarihi geçmiş {len(cleaned)} takip görevi ({', '.join(cleaned)}) otomatik olarak temizlendi.[/dim]")
+        else:
+            print(f"\nℹ Tarihi geçmiş {len(cleaned)} takip görevi ({', '.join(cleaned)}) otomatik temizlendi.")
+
+    tasks = db.list_tasks(auto_clean=False)
     if not tasks:
         print("\nNo tracking routes found. Create one with: python3 main.py track\n")
         return
@@ -203,10 +210,16 @@ def render_track_check_table(task: TrackingTask, result):
 
 def cmd_check_now(db: Database, config_mgr: ConfigManager, task_id: Optional[str] = None):
     if task_id:
-        tasks = [db.get_task(task_id)]
-        if not tasks[0]:
+        target_task = db.get_task(task_id)
+        if not target_task:
             print(f"✖ Task [{task_id}] not found in database.")
             return
+        if target_task.is_expired():
+            print(f"\n⚠️ Task [{target_task.id}] ({target_task.origin} ➔ {target_task.destination} on {target_task.display_date}) has expired because the travel date has already passed.")
+            print("ℹ Auto-removing expired task from database...\n")
+            db.delete_task(target_task.id)
+            return
+        tasks = [target_task]
     else:
         tasks = db.list_tasks(status=TaskStatus.ACTIVE) or db.list_tasks()
         if not tasks:

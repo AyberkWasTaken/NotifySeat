@@ -28,6 +28,7 @@ class TaskStatus(str, Enum):
     FOUND = "found"
     COMPLETED = "completed"
     ERROR = "error"
+    EXPIRED = "expired"
 
 
 class NotificationChannel(str, Enum):
@@ -123,6 +124,39 @@ class TrackingTask:
     @property
     def display_date(self) -> str:
         return format_display_date(self.date)
+
+    def is_expired(self, now: Optional[datetime] = None) -> bool:
+        """Checks if the travel date (and departure time window) has already passed."""
+        if not self.date:
+            return False
+        try:
+            now_dt = now or datetime.now()
+            today = now_dt.date()
+            task_date = datetime.strptime(self.date[:10], "%Y-%m-%d").date()
+            if task_date < today:
+                return True
+            if task_date == today:
+                current_time = now_dt.time()
+                if self.time_filter:
+                    tf = self.time_filter.strip()
+                    if "-" in tf:
+                        parts = tf.split("-")
+                        if len(parts) == 2 and ":" in parts[1]:
+                            end_t = datetime.strptime(parts[1].strip()[:5], "%H:%M").time()
+                            return current_time > end_t
+                    times = []
+                    for chunk in tf.split(","):
+                        c = chunk.strip()
+                        if ":" in c:
+                            try:
+                                times.append(datetime.strptime(c[:5], "%H:%M").time())
+                            except Exception:
+                                pass
+                    if times:
+                        return all(current_time > t for t in times)
+        except Exception:
+            pass
+        return False
 
     def __post_init__(self):
         if self.date:

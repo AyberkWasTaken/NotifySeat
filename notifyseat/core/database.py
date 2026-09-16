@@ -174,7 +174,30 @@ class Database:
                 return None
             return self._row_to_task(row)
 
-    def list_tasks(self, status: Optional[TaskStatus] = None) -> List[TrackingTask]:
+    def clean_expired_tasks(self) -> List[str]:
+        """
+        Automatically cleans up tasks whose travel date/time has passed.
+        Deletes them from tasks and cascade-cleans check_logs.
+        Returns list of cleaned task IDs.
+        """
+        cleaned_ids = []
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM tasks")
+            rows = cursor.fetchall()
+            for row in rows:
+                task = self._row_to_task(row)
+                if task.is_expired():
+                    cursor.execute("DELETE FROM tasks WHERE id = ?", (task.id,))
+                    cursor.execute("DELETE FROM check_logs WHERE task_id = ?", (task.id,))
+                    cleaned_ids.append(task.id)
+            if cleaned_ids:
+                conn.commit()
+        return cleaned_ids
+
+    def list_tasks(self, status: Optional[TaskStatus] = None, auto_clean: bool = True) -> List[TrackingTask]:
+        if auto_clean:
+            self.clean_expired_tasks()
         with self._get_connection() as conn:
             cursor = conn.cursor()
             if status:

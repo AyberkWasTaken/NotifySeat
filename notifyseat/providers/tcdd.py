@@ -186,6 +186,16 @@ class TCDDProvider(BaseProvider):
         import os
         from notifyseat.core.config import ConfigManager
 
+        if task.is_expired():
+            return CheckResult(
+                task_id=task.id,
+                success=False,
+                found=False,
+                seats_count=0,
+                services=[],
+                message=f"Travel date '{task.display_date}' has already passed. Task has expired."
+            )
+
         origin_station = self.get_station_by_name(task.origin)
         dest_station = self.get_station_by_name(task.destination)
 
@@ -697,7 +707,44 @@ class TCDDProvider(BaseProvider):
                 for sm in data.get("seatMaps", []):
                     c_info = sm.get("seatMapTemplate", {}).get("car", {})
                     car_name = c_info.get("name", "")
-                    count = int(sm.get("availableSeatCount", 0) or 0)
+                    raw_count = int(sm.get("availableSeatCount", 0) or 0)
+
+                    # Filter out occupied and non-standard/handicapped seats
+                    # TCDD marks booked/reserved seats in allocationSeats
+                    allocated_seats = {
+                        s.get("seatNumber")
+                        for s in sm.get("allocationSeats", [])
+                        if s.get("seatNumber")
+                    }
+                    seat_prices = sm.get("seatPrices", [])
+
+                    if seat_prices:
+                        seat_map_by_num = {}
+                        for sp in seat_prices:
+                            num = sp.get("seatNumber")
+                            if num and num not in seat_map_by_num:
+                                seat_map_by_num[num] = sp
+
+                        free_seats = [
+                            sp for num, sp in seat_map_by_num.items()
+                            if num not in allocated_seats
+                        ]
+                        # Exclude handicapped/wheelchair seats: cabinClassId 12 (Engelli), 13 (Engelli Refakatçi),
+                        # or seat numbers ending with 'H' (e.g. 9H, 10H)
+                        normal_free = [
+                            s for s in free_seats
+                            if s.get("cabinClassId") not in (12, 13)
+                            and not str(s.get("seatNumber", "")).endswith("H")
+                            and "ENGELL" not in str(s.get("seatNumber", "")).upper()
+                        ]
+                        count = len(normal_free)
+                    else:
+                        tmpl_name = (sm.get("seatMapTemplate", {}).get("name") or "").upper()
+                        if "ENGELLİ" in tmpl_name or "ENGELLI" in tmpl_name:
+                            count = max(0, raw_count - 2)
+                        else:
+                            count = raw_count
+
                     total_seats += count
 
                     c_up = car_name.upper()

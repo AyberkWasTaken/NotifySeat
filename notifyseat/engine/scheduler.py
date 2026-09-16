@@ -102,7 +102,11 @@ class EngineScheduler:
                         "timestamp": datetime.now().isoformat()
                     })
 
-                active_tasks = self.db.list_tasks(status=TaskStatus.ACTIVE)
+                cleaned_tasks = self.db.clean_expired_tasks()
+                if cleaned_tasks:
+                    logger.info(f"ℹ Auto-cleaned {len(cleaned_tasks)} expired task(s) ({', '.join(cleaned_tasks)}) whose travel date has passed.")
+
+                active_tasks = self.db.list_tasks(status=TaskStatus.ACTIVE, auto_clean=False)
 
                 for i, task in enumerate(active_tasks):
                     if not self._running or time.time() < self._backoff_until:

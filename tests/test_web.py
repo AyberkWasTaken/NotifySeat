@@ -4,6 +4,7 @@ import time
 import urllib.request
 import json
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from notifyseat.core.database import Database
 from notifyseat.core.config import ConfigManager
@@ -62,7 +63,7 @@ class TestWebServer(unittest.TestCase):
             "transport_type": "tcdd",
             "origin": "İstanbul(Söğütlüçeşme)",
             "destination": "Ankara Gar",
-            "date": "2026-09-15",
+            "date": (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d"),
             "check_interval_seconds": 25,
             "notification_channels": ["desktop"]
         }).encode("utf-8")

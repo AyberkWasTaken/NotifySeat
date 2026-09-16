@@ -498,6 +498,106 @@ class TestAuthAndBooking(unittest.TestCase):
         self.assertEqual(len(car_bd), 1)
         self.assertEqual(car_bd[0]["count"], 3)
 
+    @patch("requests.post")
+    def test_get_seat_availability_excludes_handicapped_seats(self, mock_post):
+        """Verify that handicapped/wheelchair seats (cabinClassId 12 or H suffix) are excluded from bookable seat count."""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "seatMaps": [
+                {
+                    "seatMapTemplate": {
+                        "car": {"id": 192, "name": "2+2 EKONOMİ"},
+                        "name": "CAF 2 (32+2) ENGELLİ"
+                    },
+                    "availableSeatCount": 2,
+                    "minPrice": {"priceAmount": 515.0, "priceCurrency": "TRY"},
+                    "seatPrices": [
+                        {"seatNumber": "1A", "cabinClassId": 2, "price": {"priceAmount": 515.0}},
+                        {"seatNumber": "1B", "cabinClassId": 2, "price": {"priceAmount": 515.0}},
+                        {"seatNumber": "9H", "cabinClassId": 12, "price": {"priceAmount": 515.0}},
+                        {"seatNumber": "10H", "cabinClassId": 12, "price": {"priceAmount": 515.0}},
+                    ],
+                    "allocationSeats": [
+                        {"seatNumber": "1A", "genders": ["M"]},
+                        {"seatNumber": "1B", "genders": ["F"]},
+                    ]
+                }
+            ]
+        }
+        mock_post.return_value = mock_resp
+
+        from notifyseat.providers.tcdd import TCDDProvider
+        provider = TCDDProvider()
+        tot, cls_bd, car_bd, min_p, curr = provider.get_seat_availability_for_train(
+            train_id=193454,
+            from_station_id=93,
+            to_station_id=98
+        )
+
+        # The 2 free seats are 9H and 10H (handicapped). Normal free seats should be 0!
+        self.assertEqual(tot, 0)
+        self.assertEqual(cls_bd.get("Ekonomi"), 0)
+        self.assertEqual(len(car_bd), 0)
+
+    def test_tracking_task_expiration(self):
+        """Verify that TrackingTask accurately detects expired dates and departure windows."""
+        from datetime import datetime, timedelta
+        from notifyseat.core.models import TrackingTask
+
+        # Past date is expired
+        past_task = TrackingTask(
+            origin="Eskişehir",
+            destination="Ankara Gar",
+            date=(datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d"),
+            time_filter="14:30"
+        )
+        self.assertTrue(past_task.is_expired())
+
+        # Future date is NOT expired
+        future_task = TrackingTask(
+            origin="Eskişehir",
+            destination="Ankara Gar",
+            date=(datetime.now() + timedelta(days=2)).strftime("%Y-%m-%d"),
+            time_filter="14:30"
+        )
+        self.assertFalse(future_task.is_expired())
+
+    def test_database_clean_expired_tasks(self):
+        """Verify that Database.clean_expired_tasks purges past tasks from SQLite."""
+        import tempfile
+        from pathlib import Path
+        from datetime import datetime, timedelta
+        from notifyseat.core.database import Database
+        from notifyseat.core.models import TrackingTask
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            test_db_path = Path(tmpdir) / "test.db"
+            db = Database(test_db_path)
+
+            # Insert 1 past task and 1 future task
+            past_task = TrackingTask(
+                id="past1",
+                origin="Eskişehir",
+                destination="Ankara Gar",
+                date=(datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+            )
+            future_task = TrackingTask(
+                id="fut1",
+                origin="Eskişehir",
+                destination="Ankara Gar",
+                date=(datetime.now() + timedelta(days=3)).strftime("%Y-%m-%d")
+            )
+            db.create_task(past_task)
+            db.create_task(future_task)
+
+            # list_tasks automatically purges past_task
+            remaining = db.list_tasks()
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0].id, "fut1")
+            self.assertIsNone(db.get_task("past1"))
+
 
 if __name__ == "__main__":
     unittest.main()
+
