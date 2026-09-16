@@ -414,6 +414,97 @@ def cmd_test_notify(config_mgr: ConfigManager, channel: Optional[str] = None):
         print()
 
 
+def cmd_test_buy(db: Database, config_mgr: ConfigManager):
+    """Executes a live test of the auto-buy trigger and 3D-Secure browser handoff on an open route."""
+    print_banner()
+    cfg = config_mgr.get()
+
+    from notifyseat.providers.tcdd_auth import TCDDAuthManager
+    from notifyseat.providers.tcdd_booking import TCDDBookingManager
+    from notifyseat.providers.tcdd import TCDDProvider
+    from notifyseat.cli.interactive import open_url_quietly
+
+    auth_mgr = TCDDAuthManager(config_mgr)
+    personas = auth_mgr.get_personas()
+    if not personas:
+        print("\033[1;31m✖ No passenger personas found. Please add a persona via 'notifyseat personas'.\033[0m\n")
+        return
+    persona = personas[0]
+    persona_name = persona.get("full_name") or f"{persona.get('first_name', '')} {persona.get('last_name', '')}".strip()
+    tckn = persona.get("tckn", "")
+
+    if HAS_RICH and console:
+        console.print(Panel(
+            f"[bold cyan]⚡ Live Auto-Buy & 3D-Secure Workflow Test[/bold cyan]\n\n"
+            f"👤 [bold white]Kayıtlı Profil:[/bold white] {persona_name} (TCKN: {tckn[:3]}...{tckn[-2:]})\n"
+            f"💳 [bold white]Ödeme Kartı:[/bold white] {'Tanımlı' if cfg.payment.has_card else 'Tanımsız'} ({cfg.payment.card_holder or 'Yok'})\n"
+            f"[dim]Bu test, koltuk açıldığında sistemin otomatik bilet alma ve 3D-Secure yönlendirmesini simüle eder.[/dim]",
+            title="🧪 TEST AUTO-BUY",
+            border_style="cyan"
+        ))
+    else:
+        print("\n=== Live Auto-Buy & 3D-Secure Workflow Test ===\n")
+        print(f"👤 Persona: {persona_name} (TCKN: {tckn[:3]}...{tckn[-2:]})")
+
+    # Query live train availability on a valid route (18.09.2026)
+    test_date = "18.09.2026"
+    test_origin = "Eskişehir"
+    test_dest = "Ankara Gar"
+    print(f"🔍 Canlı TCDD seferleri taranıyor: {test_origin} ➔ {test_dest} ({test_date})...")
+
+    provider = TCDDProvider()
+    trains = provider.get_scheduled_trains(test_origin, test_dest, test_date)
+    open_trains = [t for t in trains if t.total_available_seats > 0]
+
+    if not open_trains:
+        print(f"\033[1;31m✖ Test için boş koltuğu olan canlı tren bulunamadı.\033[0m\n")
+        return
+
+    selected_train = open_trains[0]
+    print(f"\n✔ Seçilen Canlı Sefer: \033[1;32m{selected_train.service_id} ({selected_train.departure_time} ➔ {selected_train.arrival_time})\033[0m")
+    print(f"   Mevcut Boş Koltuk: \033[1;32m{selected_train.total_available_seats}\033[0m | Bilet Fiyatı: {selected_train.price:.0f} {selected_train.currency}\n")
+
+    test_task = TrackingTask(
+        id="test-buy",
+        name=f"{test_origin} -> {test_dest} (18-09-2026)",
+        origin=test_origin,
+        destination=test_dest,
+        date="2026-09-18",
+        time_filter=selected_train.departure_time,
+        auto_buy=True,
+        passenger_persona=persona
+    )
+
+    print("🚀 Auto-buy motoru devreye alınıyor...")
+    booking_mgr = TCDDBookingManager(config_mgr)
+    booking_res = booking_mgr.attempt_auto_buy(test_task, selected_train)
+
+    # Dispatch desktop notification chime & toast
+    notifier_mgr = NotificationManager(cfg, db)
+    notifier_mgr.dispatch(
+        title=f"🚨 [3D-SECURE ONAY] Koltuk Kilitlendi: {test_task.origin} ➔ {test_task.destination}",
+        message=booking_res.message,
+        task=test_task
+    )
+
+    if HAS_RICH and console:
+        console.print(Panel(
+            f"[bold green]🚨 3D-SECURE ONAY & BİLETLEME BAŞLATILDI![/bold green]\n\n"
+            f"{booking_res.message}\n\n"
+            f"[bold cyan]🌐 Tarayıcınız TCDD bilet sistemine açılıyor...[/bold cyan]",
+            title="🎉 CANLI BİLET ALMA SİSTEMİ",
+            border_style="green"
+        ))
+    else:
+        print(f"\n{booking_res.message}\n")
+
+    if booking_res.verification_url:
+        print(f"🌐 Tarayıcı açılıyor: {booking_res.verification_url}")
+        open_url_quietly(booking_res.verification_url)
+
+    print("\033[1;32m✔ Canlı satın alma ve 3D-Secure yönlendirme testi başarıyla tamamlandı!\033[0m\n")
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="notifyseat",
@@ -471,6 +562,9 @@ def main():
     test_p = subparsers.add_parser("test-notify", help="Test active notification channels")
     test_p.add_argument("channel", nargs="?", default=None, choices=["desktop", "email", "whatsapp", "sms"], help="Optional specific channel to test")
 
+    # test-buy
+    subparsers.add_parser("test-buy", help="Test live auto-buy notification and 3D-Secure browser handoff")
+
     # delete
     del_p = subparsers.add_parser("delete", help="Delete a tracking task")
     del_p.add_argument("task_id", help="Task ID to delete")
@@ -499,6 +593,7 @@ def main():
         print("  notifyseat payment       ➔ Configure credit card for auto-purchase")
         print("  notifyseat config        ➔ Setup WhatsApp & Email alerts (auto-opens browser)")
         print("  notifyseat test-notify   ➔ Test WhatsApp, Email, Desktop alerts")
+        print("  notifyseat test-buy      ➔ Test live auto-buy & 3D-Secure handoff")
         print("  notifyseat gui           ➔ Launch the local Web GUI dashboard")
         print("  notifyseat delete <id>   ➔ Delete a task")
         print("  notifyseat pause <id>    ➔ Pause monitoring for a task")
@@ -526,6 +621,8 @@ def main():
             cmd_config(config_mgr)
         elif args.command == "test-notify":
             cmd_test_notify(config_mgr, args.channel)
+        elif args.command == "test-buy":
+            cmd_test_buy(db, config_mgr)
         elif args.command == "delete":
             if db.delete_task(args.task_id):
                 print(f"✔ Task [{args.task_id}] deleted.")

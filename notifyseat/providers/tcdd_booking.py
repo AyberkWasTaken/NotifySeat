@@ -139,7 +139,7 @@ class TCDDBookingManager:
             else:
                 # If direct API reservation returned a constraint (e.g. Turnstile or session verification)
                 # We provide an instant one-click high priority booking handoff
-                direct_booking_url = f"https://ebilet.tcddtasimacilik.gov.tr/bilet-al?origin={task.origin}&dest={task.destination}&date={task.date}&time={train_time}"
+                direct_booking_url = "https://ebilet.tcddtasimacilik.gov.tr/"
                 
                 msg = (
                     f"🚨 KOLTUK AÇILDI! {persona_name} İÇİN SATIN ALMA HAZIR:\n"
