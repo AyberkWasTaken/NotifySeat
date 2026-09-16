@@ -374,8 +374,9 @@ class TestAuthAndBooking(unittest.TestCase):
 
     @patch("notifyseat.providers.tcdd.TCDDProvider.get_trains_by_station_and_date")
     @patch("notifyseat.providers.tcdd.TCDDProvider.get_seat_availability_for_train")
-    def test_way_station_departure_time_and_seats(self, mock_get_seats, mock_get_trains):
-        """Verify that intermediate (way_station) stations use tsArrivalTime (boarding time at station) rather than previous leg tsDepartureTime."""
+    @patch("notifyseat.providers.tcdd.TCDDProvider.get_train_segment_times")
+    def test_way_station_departure_time_and_seats(self, mock_get_segments, mock_get_seats, mock_get_trains):
+        """Verify that intermediate (way_station) stations use exact segment departure time (10:10) rather than docking arrival time or previous leg time."""
         mock_get_trains.side_effect = [
             # Origin (Eskişehir, id=93) - way_station for 81032
             [
@@ -398,6 +399,7 @@ class TestAuthAndBooking(unittest.TestCase):
                 }
             ]
         ]
+        mock_get_segments.return_value = ({192536: "10:10"}, {192536: "11:31"})
         mock_get_seats.return_value = (
             2,
             {"Ekonomi": 2, "Business": 0},
@@ -414,12 +416,46 @@ class TestAuthAndBooking(unittest.TestCase):
             self.assertEqual(len(trains), 1)
             t = trains[0]
             self.assertEqual(t.service_id, "81032")
-            # Must be 10:05 (from tsArrivalTime at Eskişehir), NOT 07:48!
-            self.assertEqual(t.departure_time, "10:05")
+            # Must be 10:10 (from exact segment departureTime), NOT 10:05 (arrival) and NOT 07:48!
+            self.assertEqual(t.departure_time, "10:10")
             self.assertEqual(t.arrival_time, "11:31")
             self.assertEqual(t.total_available_seats, 2)
             self.assertEqual(t.class_breakdown.get("Ekonomi"), 2)
             self.assertEqual(t.price, 515.0)
+
+    @patch("requests.post")
+    def test_get_train_segment_times_parsing(self, mock_post):
+        """Test parsing of /tms/train/load-train-segment-info response."""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = [
+            {
+                "trainId": 185234,
+                "departureStationId": 93,
+                "arrivalStationId": 188,
+                "departureTime": "2026-09-14T00:24:00",  # UTC 00:24 -> 03:24 local
+                "arrivalTime": "2026-09-14T02:29:00"
+            },
+            {
+                "trainId": 185234,
+                "departureStationId": 188,
+                "arrivalStationId": 98,
+                "departureTime": "2026-09-14T02:31:00",
+                "arrivalTime": "2026-09-14T03:37:00"   # UTC 03:37 -> 06:37 local
+            }
+        ]
+        mock_post.return_value = mock_resp
+
+        from notifyseat.providers.tcdd import TCDDProvider
+        provider = TCDDProvider()
+        dep_map, arr_map = provider.get_train_segment_times(
+            train_ids=[185234],
+            orig_station_id=93,
+            dest_station_id=98
+        )
+
+        self.assertEqual(dep_map.get(185234), "03:24")
+        self.assertEqual(arr_map.get(185234), "06:37")
 
     @patch("requests.post")
     def test_get_seat_availability_for_train_parsing(self, mock_post):

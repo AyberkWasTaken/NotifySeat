@@ -737,6 +737,63 @@ class TCDDProvider(BaseProvider):
 
         return total_seats, class_bd, car_bd, min_price, curr
 
+    def get_train_segment_times(
+        self,
+        train_ids: List[int],
+        orig_station_id: int,
+        dest_station_id: int
+    ) -> Tuple[Dict[int, str], Dict[int, str]]:
+        """
+        Fetches official scheduled stop departure and arrival timings using /tms/train/load-train-segment-info.
+        Returns:
+            dep_times: dict of trainId -> local departure time (HH:MM) from orig_station_id
+            arr_times: dict of trainId -> local arrival time (HH:MM) at dest_station_id
+        """
+        if not train_ids:
+            return {}, {}
+
+        import requests
+        headers = {
+            "Host": "web-api-prod-ytp.tcddtasimacilik.gov.tr",
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json",
+            "unit-id": "3895",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Authorization": self.JWT_TOKENS[0],
+            "Origin": "https://ebilet.tcddtasimacilik.gov.tr",
+            "Referer": "https://ebilet.tcddtasimacilik.gov.tr/"
+        }
+        cfg = ConfigManager().get()
+        if cfg.tcdd_user.logged_in and cfg.tcdd_user.access_token:
+            headers["User-Authorization"] = cfg.tcdd_user.access_token
+
+        dep_times: Dict[int, str] = {}
+        arr_times: Dict[int, str] = {}
+
+        try:
+            url = "https://web-api-prod-ytp.tcddtasimacilik.gov.tr/tms/train/load-train-segment-info"
+            r = requests.post(url, json=train_ids, headers=headers, timeout=8)
+            if r.status_code == 200:
+                segments = r.json()
+                if isinstance(segments, list):
+                    for s in segments:
+                        tid = s.get("trainId")
+                        if not tid:
+                            continue
+                        tid_int = int(tid)
+                        # If segment departs from origin station, record exact departure time
+                        if s.get("departureStationId") == orig_station_id and s.get("departureTime"):
+                            _, dep_t = tcdd_utc_to_local(s.get("departureTime"))
+                            dep_times[tid_int] = dep_t
+                        # If segment arrives at destination station, record exact arrival time
+                        if s.get("arrivalStationId") == dest_station_id and s.get("arrivalTime"):
+                            _, arr_t = tcdd_utc_to_local(s.get("arrivalTime"))
+                            arr_times[tid_int] = arr_t
+        except Exception as e:
+            logger.debug(f"Failed to load train segment info: {e}")
+
+        return dep_times, arr_times
+
     def get_scheduled_trains(self, origin: str, destination: str, date: str) -> List[ServiceInfo]:
         """Fetches all scheduled train services for a given route and date using TCDD official timetable."""
         origin_station = self.get_station_by_name(origin)
@@ -784,7 +841,7 @@ class TCDDProvider(BaseProvider):
             if t.get("lineEndStationId") == orig_id or t.get("lineStartStationId") == dest_id:
                 continue
 
-            # Correct departure timestamp: for starting stations use tsDepartureTime, for intermediate stations use tsArrivalTime
+            # Base timetable departure timestamp: starting stations use tsDepartureTime, intermediate stations use tsArrivalTime
             orig_is_start = (t.get("stationInfo") == "departure_station" or t.get("lineStartStationId") == orig_id)
             if orig_is_start:
                 dep_raw = t.get("tsDepartureTime") or t.get("lineStartDepartureTime")
@@ -824,6 +881,23 @@ class TCDDProvider(BaseProvider):
                 seen_train_nums.add(t_num)
                 candidate_items.append((t, t_num, dep_time, arr_time))
 
+        # Query exact segment times to eliminate dwell-time discrepancy (5-10 min) at intermediate stations
+        candidate_tids = [int(item[0]["trainId"]) for item in candidate_items if item[0].get("trainId")]
+        seg_dep_times, seg_arr_times = self.get_train_segment_times(candidate_tids, orig_id, dest_id)
+
+        # Refine candidate items with authentic stop departure and arrival times
+        refined_candidate_items = []
+        for item in candidate_items:
+            t_obj, t_num_val, dep_t_val, arr_t_val = item
+            tid = t_obj.get("trainId")
+            if tid:
+                tid_int = int(tid)
+                if tid_int in seg_dep_times:
+                    dep_t_val = seg_dep_times[tid_int]
+                if tid_int in seg_arr_times:
+                    arr_t_val = seg_arr_times[tid_int]
+            refined_candidate_items.append((t_obj, t_num_val, dep_t_val, arr_t_val))
+
         def _fetch_candidate_seats(item):
             t_obj, t_num_val, dep_t_val, arr_t_val = item
             train_id = t_obj.get("trainId")
@@ -836,11 +910,11 @@ class TCDDProvider(BaseProvider):
             return (item, tot, cls_bd, car_bd, min_p, curr)
 
         services: List[ServiceInfo] = []
-        if candidate_items:
+        if refined_candidate_items:
             from concurrent.futures import ThreadPoolExecutor
-            workers = min(len(candidate_items), 8)
+            workers = min(len(refined_candidate_items), 8)
             with ThreadPoolExecutor(max_workers=workers) as executor:
-                results = list(executor.map(_fetch_candidate_seats, candidate_items))
+                results = list(executor.map(_fetch_candidate_seats, refined_candidate_items))
 
             for item, tot, cls_bd, car_bd, min_p, curr in results:
                 t_obj, t_num_val, dep_t_val, arr_t_val = item
@@ -868,16 +942,24 @@ class TCDDProvider(BaseProvider):
     def _match_time_filter(self, dep_time: str, filter_str: str) -> bool:
         if not dep_time or not filter_str:
             return True
-        filter_str = filter_str.strip()
+        def _is_close(t1: str, t2: str) -> bool:
+            if t1 == t2 or t1 in t2 or t2 in t1:
+                return True
+            try:
+                h1, m1 = map(int, t1.split(":")[:2])
+                h2, m2 = map(int, t2.split(":")[:2])
+                return abs((h1 * 60 + m1) - (h2 * 60 + m2)) <= 15
+            except Exception:
+                return False
 
         # Comma-separated exact times or list, e.g. "05:30, 07:20, 11:10"
         if "," in filter_str:
             times = [t.strip() for t in filter_str.split(",") if t.strip()]
-            return any(t == dep_time or t in dep_time for t in times)
+            return any(_is_close(dep_time, t) for t in times)
 
-        # Exact hour match e.g. "16:35"
+        # Exact or close hour match e.g. "16:35"
         if ":" in filter_str and "-" not in filter_str:
-            return filter_str == dep_time or filter_str in dep_time
+            return _is_close(dep_time, filter_str)
 
         # Range match e.g. "08:00-14:00"
         if "-" in filter_str:
