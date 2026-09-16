@@ -597,7 +597,100 @@ class TestAuthAndBooking(unittest.TestCase):
             self.assertEqual(remaining[0].id, "fut1")
             self.assertIsNone(db.get_task("past1"))
 
+    @patch("requests.post")
+    def test_tcdd_booking_manager_seat_lock_and_pnr_creation(self, mock_post):
+        """Verify full seat-maps lookup, select-seat lock, and create-pnr reservation flow."""
+        booking_mgr = TCDDBookingManager(self.cfg_mgr)
+        user_token = "valid_test_token"
+
+        persona = {
+            "first_name": "TEST",
+            "last_name": "OWNER",
+            "full_name": "TEST OWNER",
+            "tckn": "12345678901",
+            "phone": "05555551111",
+            "birth_date": "1990-01-01",
+            "gender": "E"
+        }
+
+        task = TrackingTask(
+            id="test-task-1",
+            origin="Eskişehir",
+            destination="Ankara Gar",
+            origin_id=93,
+            destination_id=98,
+            date="2026-09-18",
+            time_filter="11:30",
+            auto_buy=True,
+            passenger_persona=persona
+        )
+
+        service = ServiceInfo(
+            service_id="193418",
+            service_name="YHT 81104",
+            departure_time="11:30",
+            arrival_time="12:40",
+            origin="Eskişehir",
+            destination="Ankara Gar",
+            date="2026-09-18",
+            total_available_seats=1
+        )
+
+        # 1. Mock seat-maps response
+        mock_seat_map_resp = MagicMock()
+        mock_seat_map_resp.status_code = 200
+        mock_seat_map_resp.json.return_value = {
+            "seatMaps": [
+                {
+                    "trainCarId": 929932,
+                    "seatMapTemplate": {"car": {"id": 929932, "name": "5"}},
+                    "allocationSeats": [{"seatNumber": "1A"}, {"seatNumber": "2A"}],
+                    "seatPrices": [
+                        {"seatNumber": "1A", "cabinClassId": 2, "bookingClassId": 4, "fareFamilyId": 1, "price": {"priceAmount": 750.0, "priceCurrency": "TRY"}},
+                        {"seatNumber": "3A", "cabinClassId": 2, "bookingClassId": 4, "fareFamilyId": 1, "price": {"priceAmount": 750.0, "priceCurrency": "TRY"}}
+                    ]
+                }
+            ]
+        }
+
+        # 2. Mock select-seat response
+        mock_select_seat_resp = MagicMock()
+        mock_select_seat_resp.status_code = 200
+        mock_select_seat_resp.json.return_value = {
+            "allocationId": "test-alloc-uuid-12345",
+            "selectedBookingClassId": 4,
+            "lockFor": 10
+        }
+
+        # 3. Mock create-pnr response
+        mock_create_pnr_resp = MagicMock()
+        mock_create_pnr_resp.status_code = 200
+        mock_create_pnr_resp.json.return_value = {
+            "locator": "R26TESTLOC",
+            "status": "HK",
+            "expirationTime": "2026-09-18T12:00:00",
+            "price": {"priceAmount": 750.0, "priceCurrency": "TRY"}
+        }
+
+        mock_post.side_effect = [
+            mock_seat_map_resp,      # load-by-train-id
+            mock_select_seat_resp,   # select-seat
+            mock_create_pnr_resp     # create-pnr
+        ]
+
+        with patch.object(booking_mgr.auth_mgr, "get_valid_token", return_value=user_token):
+            result = booking_mgr.attempt_auto_buy(task, service)
+
+            self.assertTrue(result.success)
+            self.assertTrue(result.requires_2fa)
+            self.assertEqual(result.pnr, "R26TESTLOC")
+            self.assertIn("R26TESTLOC", result.message)
+            self.assertIn("TEST OWNER", result.message)
+            self.assertIn("biletlerim-rezervasyonlarim", result.verification_url)
+            self.assertEqual(mock_post.call_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

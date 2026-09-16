@@ -464,11 +464,18 @@ def cmd_test_buy(db: Database, config_mgr: ConfigManager):
     print(f"\n✔ Seçilen Canlı Sefer: \033[1;32m{selected_train.service_id} ({selected_train.departure_time} ➔ {selected_train.arrival_time})\033[0m")
     print(f"   Mevcut Boş Koltuk: \033[1;32m{selected_train.total_available_seats}\033[0m | Bilet Fiyatı: {selected_train.price:.0f} {selected_train.currency}\n")
 
+    orig_stat = provider.get_station_by_name(test_origin)
+    dest_stat = provider.get_station_by_name(test_dest)
+    orig_id = int(orig_stat["id"]) if orig_stat else 93
+    dest_id = int(dest_stat["id"]) if dest_stat else 98
+
     test_task = TrackingTask(
         id="test-buy",
         name=f"{test_origin} -> {test_dest} (18-09-2026)",
         origin=test_origin,
         destination=test_dest,
+        origin_id=orig_id,
+        destination_id=dest_id,
         date="2026-09-18",
         time_filter=selected_train.departure_time,
         auto_buy=True,
