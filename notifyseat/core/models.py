@@ -57,6 +57,7 @@ class ServiceInfo:
     booking_url: Optional[str] = None
     operator: Optional[str] = None
     notes: Optional[str] = None
+    train_id: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

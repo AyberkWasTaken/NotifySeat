@@ -3,7 +3,7 @@ from setuptools import setup, find_packages
 setup(
     name="notifyseat",
     version="1.0.0",
-    description="Local-First Transport Seat & Cancellation Notifier",
+    description="TCDD seat auto buy application",
     author="Ayberk",
     packages=find_packages(),
     include_package_data=True,
@@ -17,6 +17,7 @@ setup(
     install_requires=[
         "requests>=2.28.0",
         "rich>=13.0.0",
+        "playwright>=1.30.0",
     ],
     entry_points={
         "console_scripts": [

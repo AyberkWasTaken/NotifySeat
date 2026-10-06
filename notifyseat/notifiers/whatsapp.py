@@ -99,6 +99,6 @@ class WhatsAppNotifier(BaseNotifier):
     def test(self) -> bool:
         return self.send(
             title="NotifySeat Test Alert",
-            message="🎉 WhatsApp notification is connected and working! Ready to catch seat cancellations."
+            message="WhatsApp notification is connected and working!"
         )
 

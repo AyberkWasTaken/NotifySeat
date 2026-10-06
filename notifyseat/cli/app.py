@@ -414,102 +414,119 @@ def cmd_test_notify(config_mgr: ConfigManager, channel: Optional[str] = None):
         print()
 
 
-def cmd_test_buy(db: Database, config_mgr: ConfigManager):
-    """Executes a live test of the auto-buy trigger and 3D-Secure browser handoff on an open route."""
+def cmd_buy(db: Database, config_mgr: ConfigManager, task_id: Optional[str] = None, headless: bool = False):
+    """Executes live auto-purchase and 3D-Secure browser flow for a tracking task."""
     print_banner()
     cfg = config_mgr.get()
 
     from notifyseat.providers.tcdd_auth import TCDDAuthManager
-    from notifyseat.providers.tcdd_booking import TCDDBookingManager
     from notifyseat.providers.tcdd import TCDDProvider
-    from notifyseat.cli.interactive import open_url_quietly
+    from notifyseat.providers.tcdd_browser_buyer import TCDDBrowserBuyer
 
-    auth_mgr = TCDDAuthManager(config_mgr)
-    personas = auth_mgr.get_personas()
-    if not personas:
-        print("\033[1;31m✖ No passenger personas found. Please add a persona via 'notifyseat personas'.\033[0m\n")
+    # 1. Resolve task
+    target_task = None
+    if task_id:
+        target_task = db.get_task(task_id)
+        if not target_task:
+            print(f"\033[1;31m✖ [{task_id}] numaralı görev veritabanında bulunamadı.\033[0m\n")
+            return
+    else:
+        tasks = db.list_tasks(status=TaskStatus.ACTIVE) or db.list_tasks()
+        if not tasks:
+            print("\033[1;31m✖ Kayıtlı takip görevi bulunamadı. 'notifyseat track' ile bir görev ekleyin.\033[0m\n")
+            return
+        if len(tasks) == 1:
+            target_task = tasks[0]
+        else:
+            print("Lütfen satın alma işlemi başlatılacak görevi seçin:")
+            for idx, t in enumerate(tasks, 1):
+                print(f"  [{idx}] {t.name} (Tarih: {t.display_date}, Saat: {t.time_filter or 'Tümü'})")
+            try:
+                choice = input("\nSeçiminiz [1]: ").strip() or "1"
+                sel_idx = int(choice) - 1
+                if 0 <= sel_idx < len(tasks):
+                    target_task = tasks[sel_idx]
+                else:
+                    target_task = tasks[0]
+            except Exception:
+                target_task = tasks[0]
+
+    # 2. Resolve Persona
+    persona = target_task.passenger_persona
+    if not persona:
+        auth_mgr = TCDDAuthManager(config_mgr)
+        personas = auth_mgr.get_personas()
+        if personas:
+            persona = personas[0]
+
+    if not persona:
+        print("\033[1;31m✖ Biletlenecek yolcu profili (Persona) bulunamadı. Lütfen 'notifyseat personas' ile profil ekleyin.\033[0m\n")
         return
-    persona = personas[0]
+
     persona_name = persona.get("full_name") or f"{persona.get('first_name', '')} {persona.get('last_name', '')}".strip()
     tckn = persona.get("tckn", "")
 
+    # 3. Check Payment Card
+    if not cfg.payment.has_card:
+        print("\033[1;33m⚠️ Uyarı: Tanımlı kredi kartı bulunamadı. Kart bilgilerinizi 'notifyseat payment' ile kaydedebilirsiniz.\033[0m")
+        print("\033[1;33m   İşlem tarayıcıda açılacak ancak kart bilgilerini manuel girmeniz gerekebilir.\033[0m\n")
+
     if HAS_RICH and console:
         console.print(Panel(
-            f"[bold cyan]⚡ Live Auto-Buy & 3D-Secure Workflow Test[/bold cyan]\n\n"
-            f"👤 [bold white]Kayıtlı Profil:[/bold white] {persona_name} (TCKN: {tckn[:3]}...{tckn[-2:]})\n"
-            f"💳 [bold white]Ödeme Kartı:[/bold white] {'Tanımlı' if cfg.payment.has_card else 'Tanımsız'} ({cfg.payment.card_holder or 'Yok'})\n"
-            f"[dim]Bu test, koltuk açıldığında sistemin otomatik bilet alma ve 3D-Secure yönlendirmesini simüle eder.[/dim]",
-            title="🧪 TEST AUTO-BUY",
+            f"[bold cyan]⚡ Canlı Otomatik Satın Alma & 3D-Secure İşlemi[/bold cyan]\n\n"
+            f"🎯 [bold white]Hedef Görev:[/bold white] #{target_task.id} - {target_task.name}\n"
+            f"🚆 [bold white]Güzergah:[/bold white] {target_task.origin} ➔ {target_task.destination} (Saat: {target_task.time_filter or 'İlk Boş Sefer'})\n"
+            f"📅 [bold white]Tarih:[/bold white] {target_task.display_date}\n"
+            f"👤 [bold white]Yolcu:[/bold white] {persona_name} (TCKN: {tckn[:3]}...{tckn[-2:]})\n"
+            f"💳 [bold white]Ödeme Kartı:[/bold white] {'Tanımlı' if cfg.payment.has_card else 'Tanımsız'} ({cfg.payment.card_holder or 'Yok'})\n\n"
+            f"[dim]Bu işlem tarayıcıyı başlatıp koltuğu seçecek ve banka 3D-Secure SMS ekranına kadar ilerleyecektir.[/dim]",
+            title="🚀 CANLI BİLET ALMA SİSTEMİ",
             border_style="cyan"
         ))
     else:
-        print("\n=== Live Auto-Buy & 3D-Secure Workflow Test ===\n")
-        print(f"👤 Persona: {persona_name} (TCKN: {tckn[:3]}...{tckn[-2:]})")
+        print("\n=== Canlı Otomatik Satın Alma & 3D-Secure İşlemi ===")
+        print(f"🎯 Görev: #{target_task.id} - {target_task.name}")
+        print(f"🚆 Güzergah: {target_task.origin} ➔ {target_task.destination} ({target_task.time_filter or 'İlk Sefer'})")
+        print(f"📅 Tarih: {target_task.display_date}")
+        print(f"👤 Yolcu: {persona_name}")
+        print(f"💳 Kart: {'Tanımlı' if cfg.payment.has_card else 'Tanımsız'}\n")
 
-    # Query live train availability on a valid route (18.09.2026)
-    test_date = "18.09.2026"
-    test_origin = "Eskişehir"
-    test_dest = "Ankara Gar"
-    print(f"🔍 Canlı TCDD seferleri taranıyor: {test_origin} ➔ {test_dest} ({test_date})...")
-
+    # 4. Check live train availability
+    print(f"🔍 Canlı TCDD seferleri taranıyor: {target_task.origin} ➔ {target_task.destination} ({target_task.display_date})...")
     provider = TCDDProvider()
-    trains = provider.get_scheduled_trains(test_origin, test_dest, test_date)
-    open_trains = [t for t in trains if t.total_available_seats > 0]
+    p_date = target_task.display_date
+    trains = provider.get_scheduled_trains(target_task.origin, target_task.destination, p_date)
 
-    if not open_trains:
-        print(f"\033[1;31m✖ Test için boş koltuğu olan canlı tren bulunamadı.\033[0m\n")
+    selected_train = None
+    if target_task.time_filter:
+        tf = target_task.time_filter.strip()
+        for t in trains:
+            if t.departure_time == tf or tf in t.departure_time:
+                selected_train = t
+                break
+
+    if not selected_train:
+        open_trains = [t for t in trains if t.total_available_seats > 0]
+        if open_trains:
+            selected_train = open_trains[0]
+        elif trains:
+            selected_train = trains[0]
+
+    if not selected_train:
+        print(f"\033[1;31m✖ Bu tarihte ({target_task.display_date}) sefer bulunamadı.\033[0m\n")
         return
 
-    selected_train = open_trains[0]
-    print(f"\n✔ Seçilen Canlı Sefer: \033[1;32m{selected_train.service_id} ({selected_train.departure_time} ➔ {selected_train.arrival_time})\033[0m")
-    print(f"   Mevcut Boş Koltuk: \033[1;32m{selected_train.total_available_seats}\033[0m | Bilet Fiyatı: {selected_train.price:.0f} {selected_train.currency}\n")
+    print(f"\n✔ Seçilen Sefer: \033[1;32m{selected_train.service_name or selected_train.service_id} ({selected_train.departure_time} ➔ {selected_train.arrival_time})\033[0m")
+    print(f"   Mevcut Boş Koltuk: \033[1;32m{selected_train.total_available_seats}\033[0m")
 
-    orig_stat = provider.get_station_by_name(test_origin)
-    dest_stat = provider.get_station_by_name(test_dest)
-    orig_id = int(orig_stat["id"]) if orig_stat else 93
-    dest_id = int(dest_stat["id"]) if dest_stat else 98
+    print("\n🌐 Tarayıcı açılıyor ve otomatik alım başlatılıyor...")
+    buyer = TCDDBrowserBuyer(config_mgr)
+    result = buyer.execute_auto_buy(target_task, selected_train, persona, headless=headless)
 
-    test_task = TrackingTask(
-        id="test-buy",
-        name=f"{test_origin} -> {test_dest} (18-09-2026)",
-        origin=test_origin,
-        destination=test_dest,
-        origin_id=orig_id,
-        destination_id=dest_id,
-        date="2026-09-18",
-        time_filter=selected_train.departure_time,
-        auto_buy=True,
-        passenger_persona=persona
-    )
-
-    print("🚀 Auto-buy motoru devreye alınıyor...")
-    booking_mgr = TCDDBookingManager(config_mgr)
-    booking_res = booking_mgr.attempt_auto_buy(test_task, selected_train)
-
-    # Dispatch desktop notification chime & toast
-    notifier_mgr = NotificationManager(cfg, db)
-    notifier_mgr.dispatch(
-        title=f"🚨 [3D-SECURE ONAY] Koltuk Kilitlendi: {test_task.origin} ➔ {test_task.destination}",
-        message=booking_res.message,
-        task=test_task
-    )
-
-    if HAS_RICH and console:
-        console.print(Panel(
-            f"[bold green]🚨 3D-SECURE ONAY & BİLETLEME BAŞLATILDI![/bold green]\n\n"
-            f"{booking_res.message}\n\n"
-            f"[bold cyan]🌐 Tarayıcınız TCDD bilet sistemine açılıyor...[/bold cyan]",
-            title="🎉 CANLI BİLET ALMA SİSTEMİ",
-            border_style="green"
-        ))
+    if result.get("success"):
+        print(f"\n\033[1;32m✔ Satın alma süreci tamamlandı! PNR: {result.get('pnr', 'N/A')}\033[0m\n")
     else:
-        print(f"\n{booking_res.message}\n")
-
-    if booking_res.verification_url:
-        print(f"🌐 Tarayıcı açılıyor: {booking_res.verification_url}")
-        open_url_quietly(booking_res.verification_url)
-
-    print("\033[1;32m✔ Canlı satın alma ve 3D-Secure yönlendirme testi başarıyla tamamlandı!\033[0m\n")
+        print(f"\n\033[1;31m✖ İşlem tamamlanamadı: {result.get('message', 'Bilinmeyen hata')}\033[0m\n")
 
 
 def main():
@@ -569,8 +586,15 @@ def main():
     test_p = subparsers.add_parser("test-notify", help="Test active notification channels")
     test_p.add_argument("channel", nargs="?", default=None, choices=["desktop", "email", "whatsapp", "sms"], help="Optional specific channel to test")
 
-    # test-buy
-    subparsers.add_parser("test-buy", help="Test live auto-buy notification and 3D-Secure browser handoff")
+
+    # buy / test-buy
+    buy_p = subparsers.add_parser("buy", help="Execute live auto-buy & 3D-Secure browser workflow on a task")
+    buy_p.add_argument("task_id", nargs="?", default=None, help="Task ID to buy (optional, selects active task if omitted)")
+    buy_p.add_argument("--headless", action="store_true", help="Run browser in headless mode (default: headed)")
+
+    test_buy_p = subparsers.add_parser("test-buy", help="Alias for buy")
+    test_buy_p.add_argument("task_id", nargs="?", default=None, help="Task ID to buy")
+    test_buy_p.add_argument("--headless", action="store_true", help="Run browser in headless mode")
 
     # delete
     del_p = subparsers.add_parser("delete", help="Delete a tracking task")
@@ -594,13 +618,13 @@ def main():
         print("  notifyseat track         ➔ Add a new route to monitor")
         print("  notifyseat run           ➔ Start the background monitoring engine")
         print("  notifyseat check [id]    ➔ Trigger immediate live check (or check all)")
+        print("  notifyseat buy [id]      ➔ Test live auto-buy & 3D-Secure purchase for a task")
         print("  notifyseat logs          ➔ View route check & scan history")
         print("  notifyseat login         ➔ Connect your TCDD account (with live please-wait animation)")
         print("  notifyseat personas      ➔ Manage passenger profiles for auto-buy")
         print("  notifyseat payment       ➔ Configure credit card for auto-purchase")
         print("  notifyseat config        ➔ Setup WhatsApp & Email alerts (auto-opens browser)")
         print("  notifyseat test-notify   ➔ Test WhatsApp, Email, Desktop alerts")
-        print("  notifyseat test-buy      ➔ Test live auto-buy & 3D-Secure handoff")
         print("  notifyseat gui           ➔ Launch the local Web GUI dashboard")
         print("  notifyseat delete <id>   ➔ Delete a task")
         print("  notifyseat pause <id>    ➔ Pause monitoring for a task")
@@ -614,6 +638,8 @@ def main():
             cmd_track(db, args)
         elif args.command == "check":
             cmd_check_now(db, config_mgr, args.task_id)
+        elif args.command in ("buy", "test-buy"):
+            cmd_buy(db, config_mgr, getattr(args, "task_id", None), headless=getattr(args, "headless", False))
         elif args.command in ("logs", "history"):
             cmd_logs(db, limit=getattr(args, "limit", 30))
         elif args.command in ("run", "start"):
@@ -628,8 +654,6 @@ def main():
             cmd_config(config_mgr)
         elif args.command == "test-notify":
             cmd_test_notify(config_mgr, args.channel)
-        elif args.command == "test-buy":
-            cmd_test_buy(db, config_mgr)
         elif args.command == "delete":
             if db.delete_task(args.task_id):
                 print(f"✔ Task [{args.task_id}] deleted.")

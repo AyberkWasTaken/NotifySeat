@@ -200,6 +200,22 @@ class TCDDBookingManager:
         if not birth_date or len(birth_date) != 8:
             birth_date = "19900101"
 
+        provider = TCDDProvider()
+        from_id = task.origin_id
+        if not from_id and task.origin:
+            st = provider.get_station_by_name(task.origin)
+            if st:
+                from_id = int(st["id"])
+
+        to_id = task.destination_id
+        if not to_id and task.destination:
+            st = provider.get_station_by_name(task.destination)
+            if st:
+                to_id = int(st["id"])
+
+        if not from_id or not to_id:
+            return {"success": False, "message": f"Kalkış ({task.origin}) veya varış ({task.destination}) istasyonu doğrulanamadı."}
+
         payload = {
             "lang": "TR",
             "allocationId": allocation_id,
@@ -224,8 +240,8 @@ class TCDDBookingManager:
                             {
                                 "trainCarId": seat_info["trainCarId"],
                                 "seatNumber": seat_info["seatNumber"],
-                                "fromStationId": task.origin_id or 93,
-                                "toStationId": task.destination_id or 98,
+                                "fromStationId": from_id,
+                                "toStationId": to_id,
                                 "lockForDate": int(time.time() * 1000) + 600000,
                                 "selectedBookingClassId": seat_info.get("bookingClassId", 4),
                                 "selectedFareFamilyId": seat_info.get("fareFamilyId", 1),
@@ -291,9 +307,53 @@ class TCDDBookingManager:
         persona_name = persona.get("full_name") or f"{persona.get('first_name', '')} {persona.get('last_name', '')}".strip()
         tckn = persona.get("tckn", "")
         train_time = service.departure_time
-        origin_id = task.origin_id or 93
-        dest_id = task.destination_id or 98
-        train_id = service.service_id
+        provider = TCDDProvider()
+
+        origin_id = task.origin_id
+        if not origin_id and task.origin:
+            st = provider.get_station_by_name(task.origin)
+            if st:
+                origin_id = int(st["id"])
+
+        dest_id = task.destination_id
+        if not dest_id and task.destination:
+            st = provider.get_station_by_name(task.destination)
+            if st:
+                dest_id = int(st["id"])
+
+        if not origin_id or not dest_id:
+            return BookingResult(
+                success=False,
+                requires_2fa=False,
+                message=f"Kalkış ({task.origin}) veya varış ({task.destination}) istasyon kimliği TCDD sisteminde doğrulanamadı."
+            )
+
+        train_id = getattr(service, "train_id", None)
+        if not train_id:
+            try:
+                if str(service.service_id).isdigit() and len(str(service.service_id)) > 5:
+                    train_id = int(service.service_id)
+                else:
+                    station_trains = provider.get_trains_by_station_and_date(origin_id, str(task.date))
+                    for t in station_trains:
+                        if str(t.get("trainNumber")) == str(service.service_id) or str(t.get("trainId")) == str(service.service_id):
+                            train_id = int(t["trainId"])
+                            break
+            except Exception as e:
+                logger.debug(f"Could not resolve trainId for {service.service_id}: {e}")
+
+        if not train_id:
+            try:
+                train_id = int(service.service_id)
+            except (ValueError, TypeError):
+                train_id = None
+
+        if not train_id:
+            return BookingResult(
+                success=False,
+                requires_2fa=False,
+                message=f"Sefer ({service.service_name}) için TCDD tren kimlik numarası (trainId) çözülemedi."
+            )
 
         logger.info(f"⚡ [AUTO-BUY] Initiating ticket purchase for {persona_name} on {train_time} ({task.origin} -> {task.destination}, trainId: {train_id})...")
 
@@ -368,9 +428,30 @@ class TCDDBookingManager:
                 )
 
         # If Cloudflare Turnstile blocked headless lock_seat or create-pnr:
+        # Launch automated browser assistant to select seat, fill persona & card, and trigger 3D-Secure SMS!
+        try:
+            from notifyseat.providers.tcdd_browser_buyer import TCDDBrowserBuyer
+            browser_buyer = TCDDBrowserBuyer(self.config_mgr)
+            browser_res = browser_buyer.execute_auto_buy(task, service, persona)
+            if browser_res.get("success"):
+                return BookingResult(
+                    success=True,
+                    requires_2fa=False,
+                    pnr=browser_res.get("pnr"),
+                    message=browser_res.get("message", "Bilet başarıyla satın alındı!"),
+                    details={
+                        "pnr": browser_res.get("pnr"),
+                        "seat": seat_info,
+                        "persona": persona,
+                        "service": service.to_dict()
+                    }
+                )
+        except Exception as e:
+            logger.warning(f"Browser automation fallback encounter: {e}")
+
         # Provide direct instant access link and explicit seat instructions
         res_url = "https://ebilet.tcddtasimacilik.gov.tr/biletlerim-rezervasyonlarim"
-        direct_url = "https://ebilet.tcddtasimacilik.gov.tr/"
+        direct_url = f"https://ebilet.tcddtasimacilik.gov.tr/bilet-al?origin={task.origin}&dest={task.destination}&date={task.date}&time={train_time}"
         
         msg = (
             f"🚨 KOLTUK AÇILDI! {persona_name} İÇİN HEMEN BİLETLENDİRİLEBİLİR:\n\n"

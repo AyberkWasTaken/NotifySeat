@@ -689,6 +689,72 @@ class TestAuthAndBooking(unittest.TestCase):
             self.assertIn("biletlerim-rezervasyonlarim", result.verification_url)
             self.assertEqual(mock_post.call_count, 3)
 
+    @patch("requests.post")
+    @patch("notifyseat.providers.tcdd_browser_buyer.TCDDBrowserBuyer.execute_auto_buy")
+    def test_tcdd_browser_buyer_integration(self, mock_browser_buy, mock_post):
+        """Verify that when select-seat encounters Turnstile captcha, browser buyer is launched."""
+        booking_mgr = TCDDBookingManager(self.cfg_mgr)
+        user_token = "valid_test_token"
+
+        persona = {
+            "first_name": "TEST",
+            "last_name": "OWNER",
+            "full_name": "TEST OWNER",
+            "tckn": "12345678901",
+            "phone": "05555551111",
+            "birth_date": "1990-01-01",
+            "gender": "E"
+        }
+
+        task = TrackingTask(
+            id="test-task-bb",
+            origin="Eskişehir",
+            destination="Ankara Gar",
+            origin_id=93,
+            destination_id=98,
+            date="2026-09-18",
+            time_filter="11:30",
+            auto_buy=True,
+            passenger_persona=persona
+        )
+
+        service = ServiceInfo(
+            service_id="193418",
+            service_name="YHT 81104",
+            departure_time="11:30",
+            arrival_time="12:40",
+            origin="Eskişehir",
+            destination="Ankara Gar",
+            date="2026-09-18",
+            total_available_seats=1
+        )
+
+        mock_seat_map = MagicMock(status_code=200)
+        mock_seat_map.json.return_value = {
+            "seatMaps": [{
+                "trainCarId": 1234,
+                "seatMapTemplate": {"car": {"id": 1234, "name": "3"}},
+                "allocationSeats": [],
+                "seatPrices": [{"seatNumber": "5B", "cabinClassId": 2, "bookingClassId": 4, "fareFamilyId": 1, "price": {"priceAmount": 450.0, "priceCurrency": "TRY"}}]
+            }]
+        }
+
+        # Mock select-seat returning CAPTCHA error
+        mock_captcha_err = MagicMock(status_code=400, text='{"messageKey":"E02.CAPTCHA_REQUIRED"}')
+
+        mock_post.side_effect = [mock_seat_map, mock_captcha_err]
+        mock_browser_buy.return_value = {
+            "success": True,
+            "pnr": "PNR-BROWSER-999",
+            "message": "Bilet başarıyla satın alındı!"
+        }
+
+        with patch.object(booking_mgr.auth_mgr, "get_valid_token", return_value=user_token):
+            res = booking_mgr.attempt_auto_buy(task, service)
+            self.assertTrue(res.success)
+            self.assertEqual(res.pnr, "PNR-BROWSER-999")
+            mock_browser_buy.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

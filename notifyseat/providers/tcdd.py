@@ -121,9 +121,9 @@ class TCDDProvider(BaseProvider):
         "https://web-api-prod-ytp.tcddtasimacilik.gov.tr/tms/train/load-trains-by-station-and-date"
     ]
     
-    # Production JWT token list
+    # Production JWT token list (Valid 2026/2027)
     JWT_TOKENS = [
-        "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJlVFFicDhDMmpiakp1cnUzQVk2a0ZnV196U29MQXZIMmJ5bTJ2OUg5THhRIn0.eyJleHAiOjE3MjEzODQ0NzAsImlhdCI6MTcyMTM4NDQxMCwianRpIjoiYWFlNjVkNzgtNmRkZS00ZGY4LWEwZWYtYjRkNzZiYjZlODNjIiwiaXNzIjoiaHR0cDovL3l0cC1wcm9kLW1hc3RlcjEudGNkZHRhc2ltYWNpbGlrLmdvdi50cjo4MDgwL3JlYWxtcy9tYXN0ZXIiLCJhdWQiOiJhY2NvdW50Iiwic3ViIjoiMDAzNDI3MmMtNTc2Yi00OTBlLWJhOTgtNTFkMzc1NWNhYjA3IiwidHlwIjoiQmVhcmVyIiwiYXpwIjoidG1zIiwic2Vzc2lvbl9zdGF0ZSI6IjAwYzM4NTJiLTg1YjEtNDMxNS04OGIwLWQ0MWMxMTcyYzA0MSIsImFjciI6IjEiLCJyZWFsbV9hY2Nlc3MiOnsicm9sZXMiOlsiZGVmYXVsdC1yb2xlcy1tYXN0ZXIiLCJvZmZsaW5lX2FjY2VzcyIsInVtYV9hdXRob3JpemF0aW9uIl19LCJyZXNvdXJjZV9hY2Nlc3MiOnsiYWNjb3VudCI6eyJyb2xlcyI6WyJtYW5hZ2UtYWNjb3VudCIsIm1hbmFnZS1hY2NvdW50LWxpbmtzIiwidmlldy1wcm9maWxlIl19fSwic2NvcGUiOiJvcGVuaWQgZW1haWwgcHJvZmlsZSIsInNpZCI6IjAwYzM4NTJiLTg1YjEtNDMxNS04OGIwLWQ0MWMxMTcyYzA0MSIsImVtYWlsX3ZlcmlmaWVkIjpmYWxzZSwicHJlZmVycmVkX3VzZXJuYW1lIjoid2ViIiwiZ2l2ZW5fbmFtZSI6IiIsImZhbWlseV9uYW1lIjoiIn0.AIW_4Qws2wfwxyVg8dgHRT9jB3qNavob2C4mEQIQGl3urzW2jALPx-e51ZwHUb-TXB-X2RPHakonxKnWG6tDIP5aKhiidzXDcr6pDDoYU5DnQhMg1kywyOaMXsjLFjuYN5PAyGUMh6YSOVsg1PzNh-5GrJF44pS47JnB9zk03Pr08napjsZPoRB-5N4GQ49cnx7ePC82Y7YIc-gTew2baqKQPz9_v381Gbm2V38PZDH9KldlcWut7kqQYJFMJ7dkM_entPJn9lFk7R5h5j_06OlQEpWRMQTn9SQ1AYxxmZxBu5XYMKDkn4rzIIVCkdTPJNCt5PvjENjClKFeUA1DOg"
+        "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJlVFFicDhDMmpiakp1cnUzQVk2a0ZnV196U29MQXZIMmJ5bTJ2OUg5THhRIn0.eyJleHAiOjE3NjY3Mzk3OTgsImlhdCI6MTc2NjY1MzM5OCwianRpIjoib25ydHJvOjY0YjkyNjY2LTFlZjUtMGVjNi0xOTUzLTk2ODNlMTMxZDU1YyIsImlzcyI6Imh0dHA6Ly95dHAtcHAtbWFzdGVyMS50Y2RkdGFzaW1hY2lsaWsuZ292LnRyOjgwODAvcmVhbG1zL21hc3RlciIsImF1ZCI6ImFjY291bnQiLCJzdWIiOiIwMDM0MjcyYy01NzZiLTQ5MGUtYmE5OC01MWQzNzU1Y2FiMDciLCJ0eXAiOiJCZWFyZXIiLCJhenAiOiJ0bXMiLCJzaWQiOiI5NmQ0YzlmYS1kMjQ2LTU0ZjUtNDFkMy0xZWQ4ZDcxMGRkYTYiLCJhY3IiOiIxIiwicmVhbG1fYWNjZXNzIjp7InJvbGVzIjpbImRlZmF1bHQtcm9sZXMtbWFzdGVyIiwib2ZmbGluZV9hY2Nlc3MiLCJ1bWFfYXV0aG9yaXphdGlvbiJdfSwicmVzb3VyY2VfYWNjZXNzIjp7ImFjY291bnQiOnsicm9sZXMiOlsibWFuYWdlLWFjY291bnQiLCJtYW5hZ2UtYWNjb3VudC1saW5rcyIsInZpZXctcHJvZmlsZSJdfX0sInNjb3BlIjoib3BlbmlkIGVtYWlsIHByb2ZpbGUiLCJlbWFpbF92ZXJpZmllZCI6ZmFsc2UsInByZWZlcnJlZF91c2VybmFtZSI6IndlYiIsImdpdmVuX25hbWUiOiIiLCJmYW1pbHlfbmFtZSI6IiJ9.eYhRGybONlHUBct4OwuNU_QC6MRq0WehGP_UlwfkLPg_1buwp4IVxL0GU_l2_1Vf-m-ap2oB91nJA2wapa-NkwQWzAf2GZLIGDsHwlbvsmN45Mv6rjVyJ4CfrvYFnsLp_JjA1U0Lq6db-hFzxrJwrS6L0wNIeZUSAfL4Zr98iXYHPeDMLEyJ04DuraY2SOIfm1fZ83GHDVL0Ks--7Vrcs7aUWd3B-RPKDQ9pos6mqfyljgB3jUUFiK-5g7F1_GJfBtvnHv0jMS8IAxDZFq8pJAaFEO3RdNw05kPql3zbtzeyF9yLQN3VFdN4ftKBkH5JdNFywKappRevzZTnZhqlbw"
     ]
     
     _working_token: Optional[str] = None
@@ -389,6 +389,8 @@ class TCDDProvider(BaseProvider):
                     for train in avail.get("trains", []):
                         train_name = train.get("commercialName") or train.get("name") or f"YHT {train.get('number', '')}"
                         train_num = str(train.get("number") or train.get("id", ""))
+                        raw_tid = train.get("trainId") or train.get("id")
+                        tid_int = int(raw_tid) if raw_tid and str(raw_tid).isdigit() else None
                         
                         # Extract departure / arrival from segments (timestamps in ms)
                         dep_time = ""
@@ -509,7 +511,8 @@ class TCDDProvider(BaseProvider):
                             currency=price_currency,
                             booking_url=self.BOOKING_URL,
                             operator="TCDD Taşımacılık",
-                            notes=f"Available seats on {dep_time} route" if train_seats > 0 else "Sold Out"
+                            notes=f"Available seats on {dep_time} route" if train_seats > 0 else "Sold Out",
+                            train_id=tid_int
                         ))
                         total_seats += train_seats
 
@@ -966,6 +969,8 @@ class TCDDProvider(BaseProvider):
             for item, tot, cls_bd, car_bd, min_p, curr in results:
                 t_obj, t_num_val, dep_t_val, arr_t_val = item
                 train_name = t_obj.get("trainName") or f"YHT {t_num_val}"
+                raw_tid = t_obj.get("trainId")
+                tid_int = int(raw_tid) if raw_tid and str(raw_tid).isdigit() else None
                 services.append(ServiceInfo(
                     service_id=t_num_val,
                     service_name=train_name,
@@ -981,7 +986,8 @@ class TCDDProvider(BaseProvider):
                     currency=curr,
                     booking_url=self.BOOKING_URL,
                     operator="TCDD Taşımacılık",
-                    notes=f"Available seats on {dep_t_val} route" if tot > 0 else "Sold Out"
+                    notes=f"Available seats on {dep_t_val} route" if tot > 0 else "Sold Out",
+                    train_id=tid_int
                 ))
 
         return sorted(services, key=lambda s: s.departure_time or "")
