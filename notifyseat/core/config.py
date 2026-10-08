@@ -70,6 +70,22 @@ class TCDDUserConfig:
 
 
 @dataclass
+class PaymentConfig:
+    saved_cards: List[Dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def has_cards(self) -> bool:
+        return len(self.saved_cards) > 0
+
+    @property
+    def default_card(self) -> Optional[Dict[str, Any]]:
+        for c in self.saved_cards:
+            if c.get("is_default"):
+                return c
+        return self.saved_cards[0] if self.saved_cards else None
+
+
+@dataclass
 class AppConfig:
     email: EmailConfig = field(default_factory=EmailConfig)
     whatsapp: WhatsAppConfig = field(default_factory=WhatsAppConfig)
@@ -77,6 +93,7 @@ class AppConfig:
     sms: SMSConfig = field(default_factory=SMSConfig)
     webhook: WebhookConfig = field(default_factory=WebhookConfig)
     tcdd_user: TCDDUserConfig = field(default_factory=TCDDUserConfig)
+    payment: PaymentConfig = field(default_factory=PaymentConfig)
     default_check_interval: int = 90
     user_name: str = "Ayberk"
     web_host: str = "127.0.0.1"
@@ -91,6 +108,7 @@ class AppConfig:
             "sms": asdict(self.sms),
             "webhook": asdict(self.webhook),
             "tcdd_user": asdict(self.tcdd_user),
+            "payment": asdict(self.payment),
             "default_check_interval": self.default_check_interval,
             "user_name": self.user_name,
             "web_host": self.web_host,
@@ -113,6 +131,27 @@ class AppConfig:
             cfg.webhook = WebhookConfig(**data["webhook"])
         if "tcdd_user" in data:
             cfg.tcdd_user = TCDDUserConfig(**data["tcdd_user"])
+        if "payment" in data:
+            p_data = data["payment"]
+            if isinstance(p_data, dict):
+                # Auto-migrate legacy single card format if present
+                if "saved_cards" in p_data:
+                    cfg.payment = PaymentConfig(saved_cards=p_data["saved_cards"])
+                elif p_data.get("has_card") and p_data.get("card_number_enc"):
+                    migrated = [{
+                        "id": "1",
+                        "alias": "Varsayılan Kart",
+                        "card_holder": p_data.get("card_holder", ""),
+                        "card_number_masked": p_data.get("card_number_masked", ""),
+                        "card_number_enc": p_data.get("card_number_enc", ""),
+                        "expire_month": p_data.get("expire_month", ""),
+                        "expire_year": p_data.get("expire_year", ""),
+                        "cvv_enc": "",
+                        "is_default": True
+                    }]
+                    cfg.payment = PaymentConfig(saved_cards=migrated)
+                else:
+                    cfg.payment = PaymentConfig()
         if "default_check_interval" in data:
             cfg.default_check_interval = int(data["default_check_interval"])
         if "user_name" in data:

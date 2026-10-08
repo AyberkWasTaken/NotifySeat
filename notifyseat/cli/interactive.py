@@ -1,6 +1,7 @@
 """Interactive Terminal Wizard for NotifySeat."""
 import os
 import sys
+import time
 import calendar
 from datetime import datetime, timedelta, date
 from typing import Optional, List, Any, Dict
@@ -30,6 +31,7 @@ from notifyseat.core.config import ConfigManager
 from notifyseat.providers.registry import registry
 from notifyseat.providers.tcdd import TCDD_STATIONS, normalize_tr
 from notifyseat.providers.tcdd_auth import TCDDAuthManager
+from notifyseat.core.security import mask_card_number, encrypt_local_data, decrypt_local_data
 
 
 def run_with_spinner(message: str, func, *args, **kwargs):
@@ -809,12 +811,15 @@ def interactive_config(config_mgr):
     wa_status = f"🟢 ENABLED ({cfg.whatsapp.phone_number})" if cfg.whatsapp.enabled and cfg.whatsapp.phone_number else "⚪ DISABLED"
     tcdd_status = f"🟢 BAĞLI ({cfg.tcdd_user.username})" if cfg.tcdd_user.logged_in else "⚪ GİRİŞ YAPILMADI"
     persona_count = len(cfg.tcdd_user.saved_personas)
+    card_count = len(cfg.payment.saved_cards)
+    card_status = f"{card_count} Kayıtlı Kart" if card_count > 0 else "Kart Yok"
 
     options = [
         f"📱 Configure WhatsApp (Direct WhatsApp alerts to your phone) [{wa_status}]",
         f"📧 Configure Email (Gmail / Outlook / Custom SMTP) [{em_status}]",
         f"🔐 TCDD Hesabı Girişi & Durumu [{tcdd_status}]",
         f"👥 Kayıtlı Yolcu Profilleri (Personas) [{persona_count} Kayıtlı]",
+        f"💳 Kayıtlı Ödeme Kartları [{card_status}]",
         "⚡ Test All Configured Notification Channels",
         "🚪 Exit Setup"
     ]
@@ -946,6 +951,8 @@ def interactive_config(config_mgr):
     elif choice == 3:
         interactive_manage_personas(config_mgr)
     elif choice == 4:
+        interactive_manage_payment_cards(config_mgr)
+    elif choice == 5:
         from notifyseat.notifiers.manager import NotificationManager
         mgr = NotificationManager(cfg)
         print("\n⏳ Testing all active notification channels...")
@@ -1145,6 +1152,145 @@ def interactive_manage_personas(config_mgr: Optional[ConfigManager] = None):
                     print(f"\n\033[1;32m✔ {target.get('full_name')} başarıyla silindi.\033[0m\n")
                 else:
                     print(f"\n\033[1;31m✖ Yolcu silinemedi.\033[0m\n")
+def interactive_add_card_wizard(config_mgr: ConfigManager) -> Optional[Dict[str, Any]]:
+    """Interactive wizard to securely input, validate and encrypt a payment card."""
+    print("\n\033[1;36m--- 💳 Yeni Ödeme Kartı Ekle (Yerel Güvenli Şifreleme) ---\033[0m")
+    print("\033[38;5;248mKart bilgileriniz bilgisayarınıza özel bir anahtarla şifrelenir ve asla düz metin saklanmaz.\033[0m\n")
+
+    alias = prompt_text("Kart İçin İsim / Etiket (örn: Maaş Kartım, Bonus)", default="Ana Kartım")
+    if not alias:
+        alias = "Ödeme Kartı"
+
+    card_holder = prompt_text("Kart Üzerindeki İsim ve Soyisim")
+    if not card_holder:
+        print("✖ Kart sahibi ismi boş bırakılamaz, işlem iptal edildi.\n")
+        return None
+
+    while True:
+        raw_card = prompt_text("Kart Numarası (16 Haneli)")
+        if not raw_card:
+            print("✖ Kart numarası girilmedi, işlem iptal edildi.\n")
+            return None
+        clean_card = "".join(c for c in raw_card if c.isdigit())
+        if len(clean_card) not in (15, 16):
+            print("\033[1;33m⚠️ Geçersiz kart numarası. Kart numarası 15 veya 16 haneli olmalıdır.\033[0m")
+            continue
+        break
+
+    while True:
+        month_str = prompt_text("Son Kullanma Ayı (01-12)", default="12")
+        clean_month = "".join(c for c in month_str if c.isdigit())
+        if clean_month.isdigit() and 1 <= int(clean_month) <= 12:
+            expire_month = f"{int(clean_month):02d}"
+            break
+        print("\033[1;33m⚠️ Ay 01 ile 12 arasında olmalıdır.\033[0m")
+
+    current_year = datetime.now().year
+    while True:
+        year_str = prompt_text(f"Son Kullanma Yılı (örn: {current_year % 100} veya {current_year})", default=str(current_year + 3))
+        clean_year = "".join(c for c in year_str if c.isdigit())
+        if len(clean_year) == 2:
+            clean_year = f"20{clean_year}"
+        if len(clean_year) == 4 and clean_year.isdigit() and int(clean_year) >= current_year:
+            expire_year = clean_year
+            break
+        print(f"\033[1;33m⚠️ Yıl {current_year} veya daha sonrası olmalıdır.\033[0m")
+
+    while True:
+        try:
+            cvv = getpass.getpass("\033[1;36m? CVV / Güvenlik Kodu (3 haneli, gizli): \033[0m")
+        except Exception:
+            cvv = prompt_text("CVV / Güvenlik Kodu (3 haneli)")
+        clean_cvv = "".join(c for c in cvv if c.isdigit())
+        if len(clean_cvv) in (3, 4):
+            break
+        print("\033[1;33m⚠️ CVV 3 veya 4 haneli bir sayı olmalıdır.\033[0m")
+
+    cfg = config_mgr.get()
+    is_first_card = len(cfg.payment.saved_cards) == 0
+
+    card_id = str(int(time.time() * 1000))
+    masked = mask_card_number(clean_card)
+    card_data = {
+        "id": card_id,
+        "alias": alias.strip(),
+        "card_holder": card_holder.strip().upper(),
+        "card_number_masked": masked,
+        "card_number_enc": encrypt_local_data(clean_card),
+        "expire_month": expire_month,
+        "expire_year": expire_year,
+        "cvv_enc": encrypt_local_data(clean_cvv),
+        "is_default": is_first_card
+    }
+
+    if not is_first_card:
+        def_choice = prompt_choice("Bu kart varsayılan ödeme kartınız olsun mu?", ["Evet (Varsayılan Yap)", "Hayır"], default_idx=0)
+        if def_choice == 0:
+            for c in cfg.payment.saved_cards:
+                c["is_default"] = False
+            card_data["is_default"] = True
+
+    cfg.payment.saved_cards.append(card_data)
+    config_mgr.save(cfg)
+
+    print(f"\n\033[1;32m✔ Kart başarıyla şifrelenerek kaydedildi: {alias} ({masked})\033[0m\n")
+    return card_data
+
+
+def interactive_manage_payment_cards(config_mgr: Optional[ConfigManager] = None):
+    """Interactive dashboard to list, add, set default, or delete payment cards."""
+    config_mgr = config_mgr or ConfigManager()
+
+    while True:
+        cfg = config_mgr.get()
+        cards = cfg.payment.saved_cards
+
+        print("\n" + "=" * 60)
+        print("       💳 \033[1;32mNOTIFYSEAT - KAYITLI ÖDEME KARTLARI\033[0m")
+        print("=" * 60)
+
+        if not cards:
+            print(" \033[38;5;248mHenüz kayıtlı bir ödeme kartı bulunmuyor.\033[0m\n")
+        else:
+            print(f" \033[38;5;248mToplam {len(cards)} adet kayıtlı kart listeleniyor:\033[0m")
+            for i, c in enumerate(cards, 1):
+                star = " \033[1;33m⭐ (Varsayılan)\033[0m" if c.get("is_default") else "               "
+                alias_str = c.get("alias", "Kart")[:18]
+                masked_num = c.get("card_number_masked", "****")
+                exp = f"{c.get('expire_month', 'MM')}/{c.get('expire_year', 'YYYY')[-2:]}"
+                holder = c.get("card_holder", "")[:18]
+                print(f"  \033[1;36m[{i}]\033[0m \033[1;37m{alias_str:<18}\033[0m │ {masked_num} │ SKT: \033[38;5;248m{exp}\033[0m │ {holder:<18}{star}")
+            print()
+
+        options = ["➕ Yeni Kart Ekle"]
+        if len(cards) > 1:
+            options.append("⭐ Varsayılan Kartı Belirle")
+        if len(cards) > 0:
+            options.append("🗑️ Kayıtlı Kartı Sil")
+        options.append("🚪 Çıkış / Geri Dön")
+
+        sel_idx = prompt_choice("İşlem seçin:", options, default_idx=0)
+        selected_text = options[sel_idx]
+
+        if "Yeni Kart Ekle" in selected_text:
+            interactive_add_card_wizard(config_mgr)
+        elif "Varsayılan Kartı Belirle" in selected_text:
+            def_opts = [f"{c.get('alias', 'Kart')} ({c.get('card_number_masked', '')})" for c in cards] + ["↩ İptal"]
+            d_pick = prompt_choice("Varsayılan yapılacak kartı seçin:", def_opts, default_idx=0)
+            if d_pick < len(cards):
+                for idx, c in enumerate(cards):
+                    c["is_default"] = (idx == d_pick)
+                config_mgr.save(cfg)
+                print(f"\n\033[1;32m✔ Varsayılan kart güncellendi: {cards[d_pick].get('alias')}\033[0m\n")
+        elif "Kayıtlı Kartı Sil" in selected_text:
+            del_opts = [f"🗑️ {c.get('alias', 'Kart')} ({c.get('card_number_masked', '')})" for c in cards] + ["↩ İptal"]
+            del_pick = prompt_choice("Silinecek kartı seçin:", del_opts, default_idx=len(cards))
+            if del_pick < len(cards):
+                deleted = cards.pop(del_pick)
+                if deleted.get("is_default") and cards:
+                    cards[0]["is_default"] = True
+                config_mgr.save(cfg)
+                print(f"\n\033[1;32m✔ Kart silindi: {deleted.get('alias')}\033[0m\n")
         else:
             break
 

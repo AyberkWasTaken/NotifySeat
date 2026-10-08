@@ -451,6 +451,9 @@ def main():
     # personas
     subparsers.add_parser("personas", help="Kayıtlı yolcu profillerini yönetin (Personas)")
 
+    # payment
+    subparsers.add_parser("payment", help="Kayıtlı ödeme kartlarını yönetin (Cards)")
+
     # test-notify / notify-test
     test_p = subparsers.add_parser("test-notify", help="Test active notification channels")
     test_p.add_argument("channel", nargs="?", default=None, choices=["desktop", "email", "whatsapp", "sms"], help="Optional specific channel to test")
@@ -472,6 +475,7 @@ def main():
         print("  notifyseat logs          ➔ Tarama ve kontrol geçmişini görüntüle")
         print("  notifyseat login         ➔ TCDD hesabına bağlan (Oturum Aç)")
         print("  notifyseat personas      ➔ Yolcu profillerini yönet (Personas)")
+        print("  notifyseat payment       ➔ Kayıtlı ödeme kartlarını yönet (Cards)")
         print("  notifyseat config        ➔ WhatsApp & Email bildirim ayarları")
         print("  notifyseat test-notify   ➔ Bildirim kanallarını test et (veya 'notify-test')\n")
         return
@@ -491,6 +495,9 @@ def main():
         elif args.command == "personas":
             from notifyseat.cli.interactive import interactive_manage_personas
             interactive_manage_personas(config_mgr)
+        elif args.command == "payment":
+            from notifyseat.cli.interactive import interactive_manage_payment_cards
+            interactive_manage_payment_cards(config_mgr)
         elif args.command in ("config", "notify-setup"):
             cmd_config(config_mgr)
         elif args.command in ("test-notify", "notify-test"):
