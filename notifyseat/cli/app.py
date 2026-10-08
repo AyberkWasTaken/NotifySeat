@@ -454,6 +454,9 @@ def main():
     # payment
     subparsers.add_parser("payment", help="Kayıtlı ödeme kartlarını yönetin (Cards)")
 
+    # test-buy
+    subparsers.add_parser("test-buy", help="Otomatik satın alma ve 3D-Secure akışını canlı test edin (Test Buy - API)")
+
     # test-notify / notify-test
     test_p = subparsers.add_parser("test-notify", help="Test active notification channels")
     test_p.add_argument("channel", nargs="?", default=None, choices=["desktop", "email", "whatsapp", "sms"], help="Optional specific channel to test")
@@ -476,6 +479,7 @@ def main():
         print("  notifyseat login         ➔ TCDD hesabına bağlan (Oturum Aç)")
         print("  notifyseat personas      ➔ Yolcu profillerini yönet (Personas)")
         print("  notifyseat payment       ➔ Kayıtlı ödeme kartlarını yönet (Cards)")
+        print("  notifyseat test-buy      ➔ Otomatik satın alma testini başlat (API)")
         print("  notifyseat config        ➔ WhatsApp & Email bildirim ayarları")
         print("  notifyseat test-notify   ➔ Bildirim kanallarını test et (veya 'notify-test')\n")
         return
@@ -498,6 +502,9 @@ def main():
         elif args.command == "payment":
             from notifyseat.cli.interactive import interactive_manage_payment_cards
             interactive_manage_payment_cards(config_mgr)
+        elif args.command == "test-buy":
+            from notifyseat.cli.interactive import interactive_test_buy
+            interactive_test_buy(config_mgr)
         elif args.command in ("config", "notify-setup"):
             cmd_config(config_mgr)
         elif args.command in ("test-notify", "notify-test"):

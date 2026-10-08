@@ -1560,3 +1560,123 @@ def interactive_task_manager(db, config_mgr=None):
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
         sys.stdout.write("\033[?25h\n")
         sys.stdout.flush()
+
+
+def interactive_test_buy(config_mgr: Optional[ConfigManager] = None):
+    """Interactive trial wizard to test auto-buy with API + Default Browser (Zen Browser/Chrome)."""
+    from notifyseat.providers.tcdd import TCDDProvider, TCDD_STATIONS
+    from notifyseat.providers.tcdd_auth import TCDDAuthManager
+    from notifyseat.core.api_checkout import APICheckoutRunner
+    from notifyseat.core.models import TrackingTask
+
+    config_mgr = config_mgr or ConfigManager()
+    cfg = config_mgr.get()
+    auth_mgr = TCDDAuthManager(config_mgr)
+
+    print("\n" + "=" * 65)
+    print(" 🧪 \033[1;32mNOTIFYSEAT - OTOMATİK SATIN ALMA TESTİ (SAF API + DEFAULT BROWSER)\033[0m")
+    print("=" * 65)
+    print(" Bu test, TCDD REST API üzerinden müsait seferi bulup parametreleri hazırlar,")
+    print(" ardından oturum ve ödeme detaylarınızı doğrudan")
+    print(" \033[1;33mVarsayılan Tarayıcınızda (Zen Browser vb.)\033[0m açarak işlemi hızlandırır.\n")
+
+    # 1. Ensure Persona
+    personas = auth_mgr.get_personas()
+    if not personas:
+        print("\033[1;33m⚠️ Henüz kayıtlı yolcu profili bulunmuyor. Önce bir yolcu ekleyelim:\033[0m")
+        interactive_add_persona_wizard(auth_mgr)
+        personas = auth_mgr.get_personas()
+        if not personas:
+            print("\033[1;31m✖ Yolcu eklenmediği için test başlatılamadı.\033[0m")
+            return
+
+    # 2. Ensure Card
+    if not cfg.payment.has_cards:
+        print("\033[1;33m⚠️ Henüz kayıtlı ödeme kartı bulunmuyor. Önce kartınızı ekleyelim:\033[0m")
+        interactive_add_card_wizard(config_mgr)
+        cfg = config_mgr.get()
+        if not cfg.payment.has_cards:
+            print("\033[1;31m✖ Kart eklenmediği için test başlatılamadı.\033[0m")
+            return
+
+    # Select Persona
+    p_choices = [f"{p['full_name']} (TC: {p['tckn']})" for p in personas]
+    p_idx = prompt_choice("Biletin alınacağı yolcuyu seçin:", p_choices, default_idx=0)
+    selected_persona = personas[p_idx]
+
+    # Select Card
+    c_choices = [f"{c.get('alias', 'Kart')} ({c.get('card_number_masked', '')})" for c in cfg.payment.saved_cards]
+    c_idx = prompt_choice("Kullanılacak ödeme kartını seçin:", c_choices, default_idx=0)
+    selected_card = cfg.payment.saved_cards[c_idx]
+
+    # 3. Select Route
+    route_choices = [
+        "Ankara Gar ➔ Eskişehir (YHT - Tavsiye Edilir)",
+        "İstanbul(Söğütlüçeşme) ➔ Ankara Gar (YHT)",
+        "Ankara Gar ➔ İstanbul(Söğütlüçeşme) (YHT)",
+        "İstanbul(Söğütlüçeşme) ➔ Eskişehir (YHT)",
+        "Ankara Gar ➔ Konya (YHT)"
+    ]
+    r_idx = prompt_choice("Test edilecek rotayı seçin:", route_choices, default_idx=0)
+    raw_route = route_choices[r_idx]
+    if "Ankara Gar ➔ Eskişehir" in raw_route:
+        origin, destination = "Ankara Gar", "Eskişehir"
+    elif "İstanbul(Söğütlüçeşme) ➔ Ankara Gar" in raw_route:
+        origin, destination = "İstanbul(Söğütlüçeşme)", "Ankara Gar"
+    elif "Ankara Gar ➔ İstanbul" in raw_route:
+        origin, destination = "Ankara Gar", "İstanbul(Söğütlüçeşme)"
+    elif "İstanbul(Söğütlüçeşme) ➔ Eskişehir" in raw_route:
+        origin, destination = "İstanbul(Söğütlüçeşme)", "Eskişehir"
+    else:
+        origin, destination = "Ankara Gar", "Konya"
+
+    # Select Date: Tomorrow by default
+    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    date_choices = [f"Yarın ({tomorrow}) - Önerilen", f"Bugün ({datetime.now().strftime('%Y-%m-%d')})"]
+    d_idx = prompt_choice("Seyahat tarihi:", date_choices, default_idx=0)
+    selected_date = tomorrow if d_idx == 0 else datetime.now().strftime("%Y-%m-%d")
+
+    # 4. Scan available trains live via API
+    print(f"\n\033[1;36m🔍 {origin} ➔ {destination} ({selected_date}) için TCDD REST API ile taranıyor...\033[0m")
+    provider = TCDDProvider()
+    task = TrackingTask(id=888, origin=origin, destination=destination, date=selected_date)
+    res = provider.check_route(task)
+
+    open_services = [s for s in (res.services if res and res.services else []) if s.total_available_seats > 0]
+    if not open_services:
+        print("\033[1;33m⚠️ Bu tarihte şu an boş koltuklu sefer bulunamadı.\033[0m")
+        if res and res.services:
+            train_choices = [f"{s.departure_time} - {s.train_name} (Dolu)" for s in res.services]
+            t_idx = prompt_choice("Yine de test etmek istediğiniz seferi seçin:", train_choices, default_idx=0)
+            selected_dep_time = res.services[t_idx].departure_time
+        else:
+            selected_dep_time = "05:55"
+    else:
+        train_choices = [f"🚆 {s.departure_time} │ {s.train_name:<20} │ 🟢 {s.total_available_seats} Boş Koltuk" for s in open_services]
+        t_idx = prompt_choice("Satın almanın deneneceği müsait seferi seçin:", train_choices, default_idx=0)
+        selected_dep_time = open_services[t_idx].departure_time
+
+    # 5. Final Confirmation
+    print("\n" + "─" * 65)
+    print(f" 🎯 \033[1;32mTest Özeti (API Modu):\033[0m")
+    print(f"    • Rota: \033[1;37m{origin} ➔ {destination}\033[0m ({selected_date} saat {selected_dep_time})")
+    print(f"    • Yolcu: \033[1;37m{selected_persona['full_name']}\033[0m (TC: {selected_persona['tckn']})")
+    print(f"    • Kart: \033[1;37m{selected_card.get('alias')}\033[0m ({selected_card.get('card_number_masked')})")
+    print("─" * 65)
+
+    confirm_opts = ["🚀 Başlat (Varsayılan Tarayıcınızda Açılacak)", "❌ İptal Et"]
+    c_pick = prompt_choice("İşlem başlatılsın mı?", confirm_opts, default_idx=0)
+    if c_pick != 0:
+        print("\n\033[1;33mİşlem iptal edildi.\033[0m\n")
+        return
+
+    runner = APICheckoutRunner()
+    runner.run_checkout(
+        origin=origin,
+        destination=destination,
+        date_str=selected_date,
+        departure_time=selected_dep_time,
+        persona=selected_persona,
+        card=selected_card
+    )
+
