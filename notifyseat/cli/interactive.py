@@ -1609,36 +1609,33 @@ def interactive_test_buy(config_mgr: Optional[ConfigManager] = None):
     c_idx = prompt_choice("Kullanılacak ödeme kartını seçin:", c_choices, default_idx=0)
     selected_card = cfg.payment.saved_cards[c_idx]
 
-    # 3. Select Route
-    route_choices = [
-        "Ankara Gar ➔ Eskişehir (YHT - Tavsiye Edilir)",
-        "İstanbul(Söğütlüçeşme) ➔ Ankara Gar (YHT)",
-        "Ankara Gar ➔ İstanbul(Söğütlüçeşme) (YHT)",
-        "İstanbul(Söğütlüçeşme) ➔ Eskişehir (YHT)",
-        "Ankara Gar ➔ Konya (YHT)"
-    ]
-    r_idx = prompt_choice("Test edilecek rotayı seçin:", route_choices, default_idx=0)
-    raw_route = route_choices[r_idx]
-    if "Ankara Gar ➔ Eskişehir" in raw_route:
-        origin, destination = "Ankara Gar", "Eskişehir"
-    elif "İstanbul(Söğütlüçeşme) ➔ Ankara Gar" in raw_route:
-        origin, destination = "İstanbul(Söğütlüçeşme)", "Ankara Gar"
-    elif "Ankara Gar ➔ İstanbul" in raw_route:
-        origin, destination = "Ankara Gar", "İstanbul(Söğütlüçeşme)"
-    elif "İstanbul(Söğütlüçeşme) ➔ Eskişehir" in raw_route:
-        origin, destination = "İstanbul(Söğütlüçeşme)", "Eskişehir"
-    else:
-        origin, destination = "Ankara Gar", "Konya"
+    # 3. Select Route (Using standard station picker and calendar)
+    print("\n\033[1;36m🚉 Rota ve Tarih Belirleme:\033[0m")
+    raw_origin = prompt_station("Kalkış İstasyonunu Girin")
+    raw_dest = prompt_station("Varış İstasyonunu Girin")
 
-    # Select Date: Tomorrow by default
-    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-    date_choices = [f"Yarın ({tomorrow}) - Önerilen", f"Bugün ({datetime.now().strftime('%Y-%m-%d')})"]
-    d_idx = prompt_choice("Seyahat tarihi:", date_choices, default_idx=0)
-    selected_date = tomorrow if d_idx == 0 else datetime.now().strftime("%Y-%m-%d")
+    provider = TCDDProvider()
+    res_orig = provider.get_station_by_name(raw_origin)
+    res_dest = provider.get_station_by_name(raw_dest)
+    origin = res_orig["name"] if res_orig else raw_origin
+    destination = res_dest["name"] if res_dest else raw_dest
+
+    print(f"\n✔ Seçilen Rota: \033[1;32m{origin} ➔ {destination}\033[0m")
+
+    # Calendar Date Picker
+    raw_date = prompt_calendar_date("Seyahat Tarihini Seçin")
+    # Normalize to YYYY-MM-DD
+    if "-" in raw_date:
+        parts = raw_date.split("-")
+        if len(parts[0]) == 2:
+            selected_date = f"{parts[2]}-{parts[1]}-{parts[0]}"
+        else:
+            selected_date = raw_date
+    else:
+        selected_date = raw_date
 
     # 4. Scan available trains live via API
     print(f"\n\033[1;36m🔍 {origin} ➔ {destination} ({selected_date}) için TCDD REST API ile taranıyor...\033[0m")
-    provider = TCDDProvider()
     task = TrackingTask(id=888, origin=origin, destination=destination, date=selected_date)
     res = provider.check_route(task)
 
@@ -1646,13 +1643,13 @@ def interactive_test_buy(config_mgr: Optional[ConfigManager] = None):
     if not open_services:
         print("\033[1;33m⚠️ Bu tarihte şu an boş koltuklu sefer bulunamadı.\033[0m")
         if res and res.services:
-            train_choices = [f"{s.departure_time} - {s.train_name} (Dolu)" for s in res.services]
+            train_choices = [f"{s.departure_time} - {s.service_name or 'YHT'} (Dolu)" for s in res.services]
             t_idx = prompt_choice("Yine de test etmek istediğiniz seferi seçin:", train_choices, default_idx=0)
             selected_dep_time = res.services[t_idx].departure_time
         else:
             selected_dep_time = "05:55"
     else:
-        train_choices = [f"🚆 {s.departure_time} │ {s.train_name:<20} │ 🟢 {s.total_available_seats} Boş Koltuk" for s in open_services]
+        train_choices = [f"🚆 {s.departure_time} │ {(s.service_name or 'YHT'):<20} │ 🟢 {s.total_available_seats} Boş Koltuk" for s in open_services]
         t_idx = prompt_choice("Satın almanın deneneceği müsait seferi seçin:", train_choices, default_idx=0)
         selected_dep_time = open_services[t_idx].departure_time
 
