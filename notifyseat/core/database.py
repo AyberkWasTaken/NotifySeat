@@ -48,9 +48,19 @@ class Database:
                     last_found_seats INTEGER DEFAULT 0,
                     last_service_info TEXT,
                     created_at TEXT NOT NULL,
-                    auto_stop_on_found INTEGER DEFAULT 0
+                    auto_stop_on_found INTEGER DEFAULT 0,
+                    auto_buy INTEGER DEFAULT 0,
+                    passenger_persona TEXT
                 )
             """)
+
+            # Column migrations for tasks table
+            cursor.execute("PRAGMA table_info(tasks)")
+            task_cols = [c["name"] for c in cursor.fetchall()]
+            if "auto_buy" not in task_cols:
+                cursor.execute("ALTER TABLE tasks ADD COLUMN auto_buy INTEGER DEFAULT 0")
+            if "passenger_persona" not in task_cols:
+                cursor.execute("ALTER TABLE tasks ADD COLUMN passenger_persona TEXT")
 
             # Check logs table
             cursor.execute("""
@@ -123,8 +133,8 @@ class Database:
                     min_seats, seat_class, check_interval_seconds,
                     notification_channels, status, last_checked_at,
                     last_found_seats, last_service_info, created_at,
-                    auto_stop_on_found
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    auto_stop_on_found, auto_buy, passenger_persona
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 task.id,
                 task.name,
@@ -144,7 +154,9 @@ class Database:
                 task.last_found_seats,
                 json.dumps(task.last_service_info) if task.last_service_info else None,
                 task.created_at,
-                1 if task.auto_stop_on_found else 0
+                1 if task.auto_stop_on_found else 0,
+                1 if task.auto_buy else 0,
+                json.dumps(task.passenger_persona) if task.passenger_persona else None
             ))
             conn.commit()
         return task
@@ -162,7 +174,30 @@ class Database:
                 return None
             return self._row_to_task(row)
 
-    def list_tasks(self, status: Optional[TaskStatus] = None) -> List[TrackingTask]:
+    def clean_expired_tasks(self) -> List[str]:
+        """
+        Automatically cleans up tasks whose travel date/time has passed.
+        Deletes them from tasks and cascade-cleans check_logs.
+        Returns list of cleaned task IDs.
+        """
+        cleaned_ids = []
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM tasks")
+            rows = cursor.fetchall()
+            for row in rows:
+                task = self._row_to_task(row)
+                if task.is_expired():
+                    cursor.execute("DELETE FROM tasks WHERE id = ?", (task.id,))
+                    cursor.execute("DELETE FROM check_logs WHERE task_id = ?", (task.id,))
+                    cleaned_ids.append(task.id)
+            if cleaned_ids:
+                conn.commit()
+        return cleaned_ids
+
+    def list_tasks(self, status: Optional[TaskStatus] = None, auto_clean: bool = True) -> List[TrackingTask]:
+        if auto_clean:
+            self.clean_expired_tasks()
         with self._get_connection() as conn:
             cursor = conn.cursor()
             if status:
@@ -294,4 +329,10 @@ class Database:
     def _row_to_task(self, row: sqlite3.Row) -> TrackingTask:
         d = dict(row)
         d["auto_stop_on_found"] = bool(d.get("auto_stop_on_found", 0))
+        d["auto_buy"] = bool(d.get("auto_buy", 0))
+        if isinstance(d.get("passenger_persona"), str) and d["passenger_persona"]:
+            try:
+                d["passenger_persona"] = json.loads(d["passenger_persona"])
+            except Exception:
+                d["passenger_persona"] = None
         return TrackingTask.from_dict(d)

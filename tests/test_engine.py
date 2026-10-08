@@ -62,11 +62,13 @@ class TestEngine(unittest.TestCase):
         self.assertTrue(len(seat_found_events) >= 1)
 
     def test_rate_limiting_and_backoff(self):
+        from datetime import datetime, timedelta
+        future_date = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d")
         task = TrackingTask(
             name="Rate Limit Test",
             origin="Istanbul",
             destination="Eskisehir",
-            date="2026-09-01",
+            date=future_date,
             transport_type=TransportType.SIMULATION,
             check_interval_seconds=1
         )

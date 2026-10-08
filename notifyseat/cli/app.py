@@ -442,8 +442,14 @@ def main():
     subparsers.add_parser("start", help="Alias for run")
 
     # config / notify-setup
-    subparsers.add_parser("config", help="Configure Email and WhatsApp alerts (auto-opens browser)")
+    subparsers.add_parser("config", help="Configure Email, WhatsApp, and TCDD settings")
     subparsers.add_parser("notify-setup", help="Alias for config")
+
+    # login
+    subparsers.add_parser("login", help="TCDD hesabınıza giriş yapın (Login)")
+
+    # personas
+    subparsers.add_parser("personas", help="Kayıtlı yolcu profillerini yönetin (Personas)")
 
     # test-notify / notify-test
     test_p = subparsers.add_parser("test-notify", help="Test active notification channels")
@@ -464,6 +470,8 @@ def main():
         print("  notifyseat track         ➔ Takip etmek için yeni rota ekle")
         print("  notifyseat run           ➔ Arka plan radarını başlat")
         print("  notifyseat logs          ➔ Tarama ve kontrol geçmişini görüntüle")
+        print("  notifyseat login         ➔ TCDD hesabına bağlan (Oturum Aç)")
+        print("  notifyseat personas      ➔ Yolcu profillerini yönet (Personas)")
         print("  notifyseat config        ➔ WhatsApp & Email bildirim ayarları")
         print("  notifyseat test-notify   ➔ Bildirim kanallarını test et (veya 'notify-test')\n")
         return
@@ -477,6 +485,12 @@ def main():
             cmd_logs(db, limit=getattr(args, "limit", 30))
         elif args.command in ("run", "start"):
             cmd_run(db, config_mgr, args)
+        elif args.command == "login":
+            from notifyseat.cli.interactive import interactive_tcdd_login
+            interactive_tcdd_login(config_mgr)
+        elif args.command == "personas":
+            from notifyseat.cli.interactive import interactive_manage_personas
+            interactive_manage_personas(config_mgr)
         elif args.command in ("config", "notify-setup"):
             cmd_config(config_mgr)
         elif args.command in ("test-notify", "notify-test"):

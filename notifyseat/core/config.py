@@ -54,12 +54,29 @@ class WebhookConfig:
 
 
 @dataclass
+class TCDDUserConfig:
+    logged_in: bool = False
+    username: str = ""
+    access_token: str = ""
+    refresh_token: str = ""
+    token_expires_at: float = 0.0
+    user_id: str = ""
+    first_name: str = ""
+    last_name: str = ""
+    tckn: str = ""
+    phone: str = ""
+    email: str = ""
+    saved_personas: List[Dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
 class AppConfig:
     email: EmailConfig = field(default_factory=EmailConfig)
     whatsapp: WhatsAppConfig = field(default_factory=WhatsAppConfig)
     desktop: DesktopConfig = field(default_factory=DesktopConfig)
     sms: SMSConfig = field(default_factory=SMSConfig)
     webhook: WebhookConfig = field(default_factory=WebhookConfig)
+    tcdd_user: TCDDUserConfig = field(default_factory=TCDDUserConfig)
     default_check_interval: int = 90
     user_name: str = "Ayberk"
     web_host: str = "127.0.0.1"
@@ -73,6 +90,7 @@ class AppConfig:
             "desktop": asdict(self.desktop),
             "sms": asdict(self.sms),
             "webhook": asdict(self.webhook),
+            "tcdd_user": asdict(self.tcdd_user),
             "default_check_interval": self.default_check_interval,
             "user_name": self.user_name,
             "web_host": self.web_host,
@@ -93,6 +111,8 @@ class AppConfig:
             cfg.sms = SMSConfig(**data["sms"])
         if "webhook" in data:
             cfg.webhook = WebhookConfig(**data["webhook"])
+        if "tcdd_user" in data:
+            cfg.tcdd_user = TCDDUserConfig(**data["tcdd_user"])
         if "default_check_interval" in data:
             cfg.default_check_interval = int(data["default_check_interval"])
         if "user_name" in data:

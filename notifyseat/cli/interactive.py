@@ -5,6 +5,10 @@ import calendar
 from datetime import datetime, timedelta, date
 from typing import Optional, List, Any, Dict
 
+import getpass
+import threading
+import itertools
+
 try:
     import readline
 except ImportError:
@@ -13,10 +17,54 @@ except ImportError:
     except ImportError:
         readline = None
 
+try:
+    from rich.console import Console
+    console = Console()
+    HAS_RICH = True
+except ImportError:
+    console = None
+    HAS_RICH = False
+
 from notifyseat.core.models import TrackingTask, TransportType, TaskStatus
 from notifyseat.core.config import ConfigManager
 from notifyseat.providers.registry import registry
 from notifyseat.providers.tcdd import TCDD_STATIONS, normalize_tr
+from notifyseat.providers.tcdd_auth import TCDDAuthManager
+
+
+def run_with_spinner(message: str, func, *args, **kwargs):
+    """Executes a function in the background while displaying a smooth 'Please wait...' animation."""
+    if HAS_RICH and console:
+        with console.status(f"[bold cyan]{message}[/bold cyan]", spinner="dots"):
+            return func(*args, **kwargs)
+    else:
+        done = False
+        result = [None]
+        exc = [None]
+
+        def worker():
+            try:
+                result[0] = func(*args, **kwargs)
+            except Exception as e:
+                exc[0] = e
+            finally:
+                nonlocal done
+                done = True
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+        chars = itertools.cycle(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"])
+        while not done:
+            sys.stdout.write(f"\r\033[1;36m{next(chars)} {message}\033[0m")
+            sys.stdout.flush()
+            time.sleep(0.08)
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+
+        if exc[0]:
+            raise exc[0]
+        return result[0]
 
 
 class StationTabCompleter:
@@ -759,11 +807,14 @@ def interactive_config(config_mgr):
     print("Receive instant seat cancellation alerts on your phone or inbox.\n")
 
     wa_status = f"🟢 ENABLED ({cfg.whatsapp.phone_number})" if cfg.whatsapp.enabled and cfg.whatsapp.phone_number else "⚪ DISABLED"
-    em_status = f"🟢 ENABLED ({cfg.email.recipient_email})" if cfg.email.enabled and cfg.email.recipient_email else "⚪ DISABLED"
+    tcdd_status = f"🟢 BAĞLI ({cfg.tcdd_user.username})" if cfg.tcdd_user.logged_in else "⚪ GİRİŞ YAPILMADI"
+    persona_count = len(cfg.tcdd_user.saved_personas)
 
     options = [
         f"📱 Configure WhatsApp (Direct WhatsApp alerts to your phone) [{wa_status}]",
         f"📧 Configure Email (Gmail / Outlook / Custom SMTP) [{em_status}]",
+        f"🔐 TCDD Hesabı Girişi & Durumu [{tcdd_status}]",
+        f"👥 Kayıtlı Yolcu Profilleri (Personas) [{persona_count} Kayıtlı]",
         "⚡ Test All Configured Notification Channels",
         "🚪 Exit Setup"
     ]
@@ -891,6 +942,10 @@ def interactive_config(config_mgr):
             print("\n\033[1;32m✔ Custom SMTP configuration saved!\033[0m")
 
     elif choice == 2:
+        interactive_tcdd_login(config_mgr)
+    elif choice == 3:
+        interactive_manage_personas(config_mgr)
+    elif choice == 4:
         from notifyseat.notifiers.manager import NotificationManager
         mgr = NotificationManager(cfg)
         print("\n⏳ Testing all active notification channels...")
@@ -901,6 +956,197 @@ def interactive_config(config_mgr):
             else:
                 print(f"  \033[1;31m✖ [{ch.upper()}] Notification FAILED.\033[0m")
         print()
+
+
+def interactive_tcdd_login(config_mgr: Optional[ConfigManager] = None) -> bool:
+    """Guides user through TCDD credentials login with dynamic menu and background auth spinner."""
+    config_mgr = config_mgr or ConfigManager()
+    auth_mgr = TCDDAuthManager(config_mgr)
+    cfg = config_mgr.get()
+
+    if cfg.tcdd_user.logged_in:
+        print("\n" + "=" * 58)
+        print("       🔐 \033[1;32mNOTIFYSEAT - TCDD HESAP DURUMU\033[0m")
+        print("=" * 58)
+        user_name = f"{cfg.tcdd_user.first_name} {cfg.tcdd_user.last_name}".strip() or cfg.tcdd_user.username
+        tckn_str = cfg.tcdd_user.tckn
+        tckn_masked = f"{tckn_str[:3]}...{tckn_str[-2:]}" if len(tckn_str) >= 5 else (tckn_str or "Tanımsız")
+        print(f"  • Durum: \033[1;32m🟢 Oturum Açık\033[0m")
+        print(f"  • Hesap: \033[1;37m{user_name}\033[0m ({cfg.tcdd_user.email or cfg.tcdd_user.username})")
+        print(f"  • TCKN: \033[38;5;248m{tckn_masked}\033[0m")
+        print(f"  • Kayıtlı Yolcular: \033[1;36m{len(cfg.tcdd_user.saved_personas)} yolcu\033[0m")
+        print()
+
+        log_opts = [
+            "🔄 Farklı Bir Hesapla Giriş Yap",
+            "🚪 Oturumu Kapat (Çıkış Yap)",
+            "↩ Geri Dön"
+        ]
+        sel = prompt_choice("İşlem seçin:", log_opts, default_idx=2)
+        if sel == 1:
+            auth_mgr.logout()
+            print("\n\033[1;32m✔ TCDD oturumu başarıyla kapatıldı.\033[0m\n")
+            return True
+        elif sel == 2:
+            return True
+
+    print("\n" + "=" * 58)
+    print("       🔐 \033[1;32mNOTIFYSEAT - TCDD HESAP GİRİŞİ\033[0m")
+    print("=" * 58)
+    print("TCDD biletleme hesabınıza bağlanarak otomatik bilet alımını ve")
+    print("yolcu profillerinizin eşitlenmesini sağlayabilirsiniz.")
+    print("\033[1;33mNot: TCDD giriş sistemi T.C. Kimlik No değil, kayıtlı e-posta adresinizi kullanır.\033[0m\n")
+
+    while True:
+        username = prompt_text("TCDD Kayıtlı E-posta Adresi")
+        if not username:
+            print("✖ E-posta adresi girilmedi, işlem iptal edildi.\n")
+            return False
+        if "@" not in username:
+            print("\n\033[1;31m✖ TCDD sistemi yalnızca e-posta adresiyle girişi destekler. Lütfen geçerli bir e-posta giriniz.\033[0m\n")
+            continue
+        break
+
+    try:
+        password = getpass.getpass("\033[1;36m? TCDD Şifresi:\033[0m ")
+    except Exception:
+        password = prompt_text("TCDD Şifresi")
+
+    if not password:
+        print("✖ Şifre girilmedi, işlem iptal edildi.\n")
+        return False
+
+    print()
+    success, msg, data = run_with_spinner(
+        "TCDD sunucularına bağlanılıyor ve yolcu profilleri eşitleniyor...",
+        auth_mgr.login,
+        username,
+        password
+    )
+
+    if success:
+        print(f"\n\033[1;32m✔ {msg}\033[0m")
+        cfg = config_mgr.get()
+        if cfg.tcdd_user.first_name or cfg.tcdd_user.tckn:
+            print(f"  • Hesap Sahibi: {cfg.tcdd_user.first_name} {cfg.tcdd_user.last_name}")
+            if cfg.tcdd_user.tckn:
+                tckn_str = cfg.tcdd_user.tckn
+                tckn_masked = f"{tckn_str[:3]}...{tckn_str[-2:]}" if len(tckn_str) >= 5 else tckn_str
+                print(f"  • T.C. Kimlik No: {tckn_masked}")
+        print(f"  • Kayıtlı Yolcular: {len(cfg.tcdd_user.saved_personas)} yolcu profili eşitlendi.")
+        print("  • Oturum: Güvenli token kaydedildi ve arka planda otomatik yenilenecek.\n")
+        return True
+    else:
+        print(f"\n\033[1;31m✖ Giriş başarısız: {msg}\033[0m\n")
+        return False
+
+
+def interactive_add_persona_wizard(auth_mgr: TCDDAuthManager) -> Optional[Dict[str, Any]]:
+    """Wizard to input and save a passenger persona."""
+    print("\n\033[1;36m--- 👤 Yeni Yolcu Profili (Persona) Ekle ---\033[0m")
+    first_name = prompt_text("Yolcunun Adı")
+    if not first_name:
+        print("✖ İsim boş bırakılamaz, iptal edildi.\n")
+        return None
+    last_name = prompt_text("Yolcunun Soyadı")
+    if not last_name:
+        print("✖ Soyadı boş bırakılamaz, iptal edildi.\n")
+        return None
+
+    while True:
+        tckn = prompt_text("T.C. Kimlik No (11 Haneli)")
+        if not tckn:
+            print("✖ TCKN boş bırakılamaz.\n")
+            continue
+        clean_tckn = "".join(c for c in tckn if c.isdigit())
+        if len(clean_tckn) != 11:
+            print("\033[1;33m⚠️ TCKN 11 haneli bir sayı olmalıdır.\033[0m")
+            continue
+        tckn = clean_tckn
+        break
+
+    gender_choices = ["Erkek", "Kadın"]
+    g_idx = prompt_choice("Cinsiyet:", gender_choices, default_idx=0)
+    gender = "E" if g_idx == 0 else "K"
+
+    birth_date = prompt_text("Doğum Tarihi (GG/AA/YYYY, örn: 15/04/1995)", default="01/01/1990")
+    phone = prompt_text("İletişim Telefonu (05xx)", default="")
+    email = prompt_text("E-posta Adresi", default="")
+
+    persona = auth_mgr.add_persona(
+        first_name=first_name,
+        last_name=last_name,
+        tckn=tckn,
+        gender=gender,
+        birth_date=birth_date,
+        phone=phone,
+        email=email
+    )
+    cfg = auth_mgr.config_mgr.get()
+    sync_note = " ve TCDD sunucusuna eşitlendi" if cfg.tcdd_user.logged_in else ""
+    print(f"\n\033[1;32m✔ Yolcu profili kaydedildi{sync_note}: {persona['label']}\033[0m\n")
+    return persona
+
+
+def interactive_manage_personas(config_mgr: Optional[ConfigManager] = None):
+    """Interactive manager to list, add, sync, or delete personas using dynamic menus."""
+    config_mgr = config_mgr or ConfigManager()
+    auth_mgr = TCDDAuthManager(config_mgr)
+
+    while True:
+        personas = auth_mgr.get_personas()
+        print("\n" + "=" * 58)
+        print("       👥 \033[1;32mNOTIFYSEAT - KAYITLI YOLCULAR (PERSONAS)\033[0m")
+        print("=" * 58)
+        if not personas:
+            print(" \033[38;5;248mHenüz kayıtlı bir yolcu profili bulunmuyor.\033[0m\n")
+        else:
+            print(f" \033[38;5;248mToplam {len(personas)} adet kayıtlı yolcu profili listeleniyor:\033[0m")
+            for i, p in enumerate(personas, 1):
+                star = " \033[1;33m★ (Hesap Sahibi)\033[0m" if p.get("is_self") else ""
+                tckn_str = p.get('tckn', '')
+                tckn_masked = f"{tckn_str[:3]}...{tckn_str[-2:]}" if len(tckn_str) >= 5 else tckn_str
+                g_badge = "👨 Erkek" if p.get("gender") in ("E", "M") else "👩 Kadın"
+                print(f"  \033[1;36m[{i}]\033[0m \033[1;37m{p.get('full_name'):<22}\033[0m │ TC: \033[38;5;248m{tckn_masked}\033[0m │ {g_badge}{star}")
+            print()
+
+        options = [
+            "➕ Yeni Yolcu Profili (Persona) Ekle",
+            "🔄 TCDD Hesabındaki Yolcuları Yenile (Sunucudan Eşitle)",
+            "🗑️ Yolcu Profili Sil",
+            "🚪 Çıkış / Geri Dön"
+        ]
+        ch = prompt_choice("İşlem seçin:", options, default_idx=0)
+
+        if ch == 0:
+            interactive_add_persona_wizard(auth_mgr)
+        elif ch == 1:
+            print()
+            ok, cnt, msg = run_with_spinner(
+                "TCDD sunucularındaki kayıtlı yolcular eşitleniyor...",
+                auth_mgr.sync_personas_from_tcdd
+            )
+            if ok:
+                print(f"\n\033[1;32m✔ {msg}\033[0m\n")
+            else:
+                print(f"\n\033[1;31m✖ Eşitleme başarısız: {msg}\033[0m\n")
+        elif ch == 2:
+            if not personas:
+                print("\n\033[1;33m⚠️ Silinebilecek kayıtlı yolcu yok.\033[0m\n")
+                continue
+            del_choices = [f"🗑️ {p['label']}" for p in personas] + ["↩ İptal / Geri Dön"]
+            d_idx = prompt_choice("Silinecek yolcuyu seçin:", del_choices, default_idx=len(personas))
+            if d_idx < len(personas):
+                target = personas[d_idx]
+                if target.get("is_self"):
+                    print("\n\033[1;33m⚠️ Hesap sahibi ana profil silinemez. TCDD oturumunu kapatmak için 'notifyseat login' menüsünü kullanabilirsiniz.\033[0m\n")
+                    continue
+                if auth_mgr.delete_persona(target.get("id")):
+                    print(f"\n\033[1;32m✔ {target.get('full_name')} başarıyla silindi.\033[0m\n")
+                else:
+                    print(f"\n\033[1;31m✖ Yolcu silinemedi.\033[0m\n")
+        else:
+            break
 
 
 def interactive_task_manager(db, config_mgr=None):
