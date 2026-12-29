@@ -1,5 +1,14 @@
 # NotifySeat
 
+> [!WARNING]
+> **NotifySeat no longer works and is no longer maintained (December 2026).**
+>
+> TCDD updated its booking site, and seat searches now require a captcha. NotifySeat can no longer check seats, so **it will not alert you when one opens up**. Please don't rely on it.
+>
+> Check seats on the official site instead: https://ebilet.tcddtasimacilik.gov.tr
+>
+> The code stays here for reference. Everything below describes how it worked before the change.
+
 NotifySeat is a lightweight, local-first background radar that tracks TCDD train ticket cancellations. When trains are sold out, NotifySeat watches the availability in the background and alerts you the moment another passenger cancels their ticket and a seat opens up.
 
 ---
